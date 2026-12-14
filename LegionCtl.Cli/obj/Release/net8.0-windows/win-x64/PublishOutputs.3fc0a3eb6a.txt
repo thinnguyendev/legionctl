@@ -1,2 +1,0 @@
-C:\Users\thinn\Downloads\legionctl\dist\cli\LegionCtl.Core.pdb
-C:\Users\thinn\Downloads\legionctl\dist\cli\legionctl.exe

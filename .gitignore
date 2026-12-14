@@ -1,6 +1,6 @@
 /target
-/bin
-/obj
+bin/
+obj/
 /publish
 /dist
 *.user
