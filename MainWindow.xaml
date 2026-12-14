@@ -1,0 +1,1200 @@
+<ui:FluentWindow
+    x:Class="LegionCtl.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    Title="Legion Control"
+    Width="860"
+    Height="780"
+    MinWidth="720"
+    MinHeight="580"
+    ExtendsContentIntoTitleBar="True"
+    WindowBackdropType="Mica"
+    WindowCornerPreference="Round"
+    WindowStartupLocation="CenterScreen"
+    FontFamily="Segoe UI Variable Text, Segoe UI">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Fluent 2 TitleBar -->
+        <Grid Grid.Row="0" Height="46">
+            <ui:TitleBar
+                x:Name="AppTitleBar"
+                Title="Legion Control"
+                ShowMaximize="True"
+                ShowMinimize="True">
+                <ui:TitleBar.Icon>
+                    <ui:ImageIcon Width="18" Height="18" Source="pack://application:,,,/Assets/app.ico" />
+                </ui:TitleBar.Icon>
+            </ui:TitleBar>
+
+            <StackPanel
+                Margin="0,0,148,0"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Center"
+                Orientation="Horizontal"
+                Panel.ZIndex="10">
+                <Border
+                    Margin="0,0,8,0"
+                    Padding="8,3"
+                    VerticalAlignment="Center"
+                    Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                    BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4">
+                    <TextBlock
+                        FontSize="11.5"
+                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                        Text="Legion 5 15ACH6H · GKCN65WW" />
+                </Border>
+
+                <Border
+                    x:Name="AdminBadge"
+                    Margin="0,0,8,0"
+                    Padding="8,3"
+                    VerticalAlignment="Center"
+                    Background="#2210893E"
+                    BorderBrush="#5510893E"
+                    BorderThickness="1"
+                    CornerRadius="4">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock
+                            Margin="0,0,5,0"
+                            VerticalAlignment="Center"
+                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            FontSize="11"
+                            Foreground="#4CC38A"
+                            Text="&#xEA18;" />
+                        <TextBlock
+                            FontSize="11.5"
+                            FontWeight="SemiBold"
+                            Foreground="#4CC38A"
+                            Text="Administrator" />
+                    </StackPanel>
+                </Border>
+
+                <ui:Button
+                    x:Name="ElevateBtn"
+                    Margin="0,0,8,0"
+                    Padding="10,4"
+                    Appearance="Caution"
+                    Click="ElevateBtn_Click"
+                    Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock
+                            Margin="0,0,6,0"
+                            VerticalAlignment="Center"
+                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            FontSize="12"
+                            Text="&#xEA18;" />
+                        <TextBlock FontSize="12" FontWeight="SemiBold" Text="Cấp quyền Admin" />
+                    </StackPanel>
+                </ui:Button>
+
+                <ui:Button
+                    Padding="7,5"
+                    Click="RefreshBtn_Click"
+                    ToolTip="Làm mới trạng thái phần cứng">
+                    <TextBlock
+                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                        FontSize="13"
+                        Text="&#xE72C;" />
+                </ui:Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Main Scrollable Fluent 2 Content -->
+        <ScrollViewer
+            Grid.Row="1"
+            Padding="24,8,24,24"
+            BorderThickness="0"
+            Focusable="False"
+            FocusVisualStyle="{x:Null}"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="920" Focusable="False" FocusVisualStyle="{x:Null}">
+
+                <!-- Hero Live Telemetry Cards (3 Columns) -->
+                <UniformGrid Margin="0,0,0,16" Columns="3">
+                    <!-- CPU & Fans Card -->
+                    <ui:Card Margin="0,0,6,0" Padding="16,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border
+                                Width="38"
+                                Height="38"
+                                Margin="0,0,12,0"
+                                VerticalAlignment="Center"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                CornerRadius="8">
+                                <Path
+                                    Width="18"
+                                    Height="18"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Stretch="Uniform"
+                                    Fill="#60CDFF"
+                                    Data="M12,10.2A1.8,1.8 0 1,0 13.8,12A1.8,1.8 0 0,0 12,10.2M12,2C14.8,2 16.5,4.1 15.6,6.8C15.2,8 14.3,8.9 13.3,9.4C13.7,9.6 14.1,9.9 14.4,10.3C15.9,8.7 18.6,7.5 20.6,9.1C22.4,10.6 22.3,13.6 19.9,15.1C18.5,16 16.8,15.9 15.4,15.2C15,15.4 14.6,15.6 14.2,15.7C15.6,17.3 16.5,20 14.8,21.5C13.2,22.9 10.2,22.3 8.9,19.9C8.1,18.5 8.2,16.8 8.9,15.4C8.6,15.1 8.3,14.7 8.1,14.3C6.5,15.7 3.8,16.6 2.3,14.9C0.9,13.3 1.5,10.3 3.9,9C5.3,8.2 7,8.3 8.4,9C8.7,8.7 9.1,8.4 9.5,8.2C8.1,6.6 7.2,3.9 8.9,2.4C9.8,1.7 10.9,2 12,2Z" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="CPU &amp; Quạt tản nhiệt" />
+                                <TextBlock
+                                    x:Name="HeroCpuTempText"
+                                    Margin="0,2,0,2"
+                                    FontFamily="Segoe UI Variable Display, Segoe UI"
+                                    FontSize="18"
+                                    FontWeight="SemiBold"
+                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                    Text="-- °C" />
+                                <TextBlock
+                                    x:Name="HeroFanRpmText"
+                                    FontSize="11.5"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Quạt: -- / -- RPM"
+                                    TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Grid>
+                    </ui:Card>
+
+                    <!-- GPU Telemetry Card -->
+                    <ui:Card Margin="6,0,6,0" Padding="16,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border
+                                Width="38"
+                                Height="38"
+                                Margin="0,0,12,0"
+                                VerticalAlignment="Center"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                CornerRadius="8">
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                    FontSize="18"
+                                    Foreground="#60CDFF"
+                                    Text="&#xE950;" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="RTX 3060 Laptop GPU" />
+                                <TextBlock
+                                    x:Name="HeroGpuMainText"
+                                    Margin="0,2,0,2"
+                                    FontFamily="Segoe UI Variable Display, Segoe UI"
+                                    FontSize="18"
+                                    FontWeight="SemiBold"
+                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                    Text="-- °C · --%" />
+                                <TextBlock
+                                    x:Name="HeroGpuClocksText"
+                                    FontSize="11.5"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Core -- MHz · Mem -- MHz"
+                                    TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Grid>
+                    </ui:Card>
+
+                    <!-- Battery & AC Card -->
+                    <ui:Card Margin="6,0,0,0" Padding="16,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border
+                                Width="38"
+                                Height="38"
+                                Margin="0,0,12,0"
+                                VerticalAlignment="Center"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                CornerRadius="8">
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                    FontSize="18"
+                                    Foreground="#60CDFF"
+                                    Text="&#xEA93;" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Pin &amp; Nguồn điện" />
+                                <TextBlock
+                                    x:Name="HeroBatteryMainText"
+                                    Margin="0,2,0,2"
+                                    FontFamily="Segoe UI Variable Display, Segoe UI"
+                                    FontSize="18"
+                                    FontWeight="SemiBold"
+                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                    Text="--%" />
+                                <TextBlock
+                                    x:Name="HeroBatterySubText"
+                                    FontSize="11.5"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Đang kiểm tra..."
+                                    TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Grid>
+                    </ui:Card>
+                </UniformGrid>
+
+                <!-- Section Header: Hiệu năng & Nguồn -->
+                <TextBlock
+                    Margin="2,0,0,8"
+                    FontSize="14"
+                    FontWeight="SemiBold"
+                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                    Text="Hiệu năng &amp; Nguồn điện" />
+
+                <!-- Power Mode CardControl -->
+                <ui:Card Margin="0,0,0,8" Padding="16,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Margin="2,0,14,0"
+                            VerticalAlignment="Center"
+                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            FontSize="20"
+                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                            Text="&#xE945;" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock
+                                FontSize="14"
+                                FontWeight="Medium"
+                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                Text="Chế độ hiệu năng (Power Mode)" />
+                            <TextBlock
+                                x:Name="PowerModeSubText"
+                                Margin="0,2,0,0"
+                                FontSize="12"
+                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                Text="Điều chỉnh công suất CPU/GPU và cấu hình tản nhiệt EC (Fn+Q)"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <!-- Segmented Pill Selector -->
+                        <Border
+                            Grid.Column="2"
+                            Padding="3"
+                            VerticalAlignment="Center"
+                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:Button
+                                    x:Name="BtnPowerQuiet"
+                                    MinWidth="84"
+                                    Margin="0,0,2,0"
+                                    Padding="12,6"
+                                    Click="PowerModeBtn_Click"
+                                    Tag="Quiet"
+                                    Content="Im lặng" />
+                                <ui:Button
+                                    x:Name="BtnPowerBalance"
+                                    MinWidth="92"
+                                    Margin="0,0,2,0"
+                                    Padding="12,6"
+                                    Click="PowerModeBtn_Click"
+                                    Tag="Balance"
+                                    Content="Cân bằng" />
+                                <ui:Button
+                                    x:Name="BtnPowerPerf"
+                                    MinWidth="98"
+                                    Padding="12,6"
+                                    Click="PowerModeBtn_Click"
+                                    Tag="Performance"
+                                    Content="Hiệu năng" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </ui:Card>
+
+                <!-- Battery Charge Mode CardControl -->
+                <ui:Card Margin="0,0,0,16" Padding="16,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Margin="2,0,14,0"
+                            VerticalAlignment="Center"
+                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            FontSize="20"
+                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                            Text="&#xE83F;" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock
+                                FontSize="14"
+                                FontWeight="Medium"
+                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                Text="Chế độ sạc pin (Battery Mode)" />
+                            <TextBlock
+                                Margin="0,2,0,0"
+                                FontSize="12"
+                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                Text="Giới hạn sạc 55–60% khi cắm sạc liên tục để bảo vệ tuổi thọ pin"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <Border
+                            Grid.Column="2"
+                            Padding="3"
+                            VerticalAlignment="Center"
+                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:Button
+                                    x:Name="BtnBattConservation"
+                                    MinWidth="96"
+                                    Margin="0,0,2,0"
+                                    Padding="12,6"
+                                    Click="BatteryModeBtn_Click"
+                                    Tag="Conservation"
+                                    Content="Bảo vệ 60%" />
+                                <ui:Button
+                                    x:Name="BtnBattNormal"
+                                    MinWidth="88"
+                                    Margin="0,0,2,0"
+                                    Padding="12,6"
+                                    Click="BatteryModeBtn_Click"
+                                    Tag="Normal"
+                                    Content="Thường" />
+                                <ui:Button
+                                    x:Name="BtnBattRapid"
+                                    MinWidth="92"
+                                    Padding="12,6"
+                                    Click="BatteryModeBtn_Click"
+                                    Tag="Rapid"
+                                    Content="Sạc nhanh" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </ui:Card>
+
+                <!-- Section Header: Phím chức năng & Quyền riêng tư -->
+                <TextBlock
+                    Margin="2,0,0,8"
+                    FontSize="14"
+                    FontWeight="SemiBold"
+                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                    Text="Phím chức năng &amp; Quyền riêng tư" />
+
+                <!-- 3 Fluent Toggle Cards: FnLock, Microphone, Camera -->
+                <UniformGrid Margin="0,0,0,16" Columns="3">
+                    <!-- FnLock Card -->
+                    <ui:Card Margin="0,0,6,0" Padding="16,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <TextBlock
+                                        Margin="0,0,8,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="16"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Text="&#xE765;" />
+                                    <TextBlock
+                                        FontSize="14"
+                                        FontWeight="Medium"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Text="FnLock" />
+                                </StackPanel>
+                                <TextBlock
+                                    x:Name="FnLockStatusText"
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Dùng F1–F12 trực tiếp"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ui:ToggleSwitch
+                                x:Name="ToggleFnLock"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Click="ToggleFnLock_Click" />
+                        </Grid>
+                    </ui:Card>
+
+                    <!-- Microphone Card -->
+                    <ui:Card Margin="6,0,6,0" Padding="16,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <TextBlock
+                                        x:Name="MicIconText"
+                                        Margin="0,0,8,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="16"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Text="&#xE720;" />
+                                    <TextBlock
+                                        FontSize="14"
+                                        FontWeight="Medium"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Text="Microphone" />
+                                </StackPanel>
+                                <TextBlock
+                                    x:Name="MicStatusText"
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Đang hoạt động"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ui:ToggleSwitch
+                                x:Name="ToggleMic"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Click="ToggleMic_Click" />
+                        </Grid>
+                    </ui:Card>
+
+                    <!-- Camera Card -->
+                    <ui:Card Margin="6,0,0,0" Padding="16,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <TextBlock
+                                        x:Name="CamIconText"
+                                        Margin="0,0,8,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="16"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Text="&#xE714;" />
+                                    <TextBlock
+                                        FontSize="14"
+                                        FontWeight="Medium"
+                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                        Text="Camera" />
+                                </StackPanel>
+                                <TextBlock
+                                    x:Name="CamStatusText"
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Đang kiểm tra..."
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ui:ToggleSwitch
+                                x:Name="ToggleCamera"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                Click="ToggleCamera_Click" />
+                        </Grid>
+                    </ui:Card>
+                </UniformGrid>
+
+                <!-- Section Header: Chụp màn hình & Chú thích nhanh -->
+                <TextBlock
+                    Margin="2,0,0,8"
+                    FontSize="14"
+                    FontWeight="SemiBold"
+                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                    Text="Chụp màn hình &amp; Chú thích nhanh" />
+
+                <ui:CardExpander
+                    x:Name="ScreenshotCardExpander"
+                    Margin="0,0,0,16"
+                    ContentPadding="18,14,18,16"
+                    IsExpanded="True">
+                    <ui:CardExpander.Header>
+                        <Grid Margin="0,2,10,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                Margin="2,0,14,0"
+                                VerticalAlignment="Center"
+                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                FontSize="20"
+                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                Text="&#xF407;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock
+                                    FontSize="14"
+                                    FontWeight="Medium"
+                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                    Text="Chụp màn hình nhanh (Ctrl + Shift + A)" />
+                                <TextBlock
+                                    x:Name="ScreenshotHeaderSubText"
+                                    Margin="0,2,0,0"
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Nhận diện cửa sổ thông minh, kính lúp mã màu, vẽ mũi tên, đánh số, làm mờ Mosaic &amp; Ghim ảnh nổi" />
+                            </StackPanel>
+                            <ui:ToggleSwitch
+                                x:Name="ToggleScreenshotFeature"
+                                Grid.Column="2"
+                                VerticalAlignment="Center"
+                                Click="ToggleScreenshotFeature_Click" />
+                        </Grid>
+                    </ui:CardExpander.Header>
+
+                    <StackPanel x:Name="ScreenshotOptionsPanel">
+                        <!-- 4 Capture Mode Buttons -->
+                        <UniformGrid Columns="4" Margin="0,0,0,14">
+                            <ui:Button
+                                Margin="0,0,5,0"
+                                Padding="10,8"
+                                HorizontalAlignment="Stretch"
+                                Appearance="Primary"
+                                Click="CaptureModeBtn_Click"
+                                Tag="RegionAndWindow">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock
+                                        Margin="0,0,7,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="13"
+                                        Text="&#xF407;" />
+                                    <TextBlock FontWeight="SemiBold" Text="Vùng / Cửa sổ" />
+                                </StackPanel>
+                            </ui:Button>
+
+                            <ui:Button
+                                Margin="5,0,5,0"
+                                Padding="10,8"
+                                HorizontalAlignment="Stretch"
+                                Click="CaptureModeBtn_Click"
+                                Tag="WindowOnly">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock
+                                        Margin="0,0,7,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="13"
+                                        Text="&#xE737;" />
+                                    <TextBlock Text="Chụp cửa sổ" />
+                                </StackPanel>
+                            </ui:Button>
+
+                            <ui:Button
+                                Margin="5,0,5,0"
+                                Padding="10,8"
+                                HorizontalAlignment="Stretch"
+                                Click="CaptureModeBtn_Click"
+                                Tag="FullScreen">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock
+                                        Margin="0,0,7,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="13"
+                                        Text="&#xE740;" />
+                                    <TextBlock Text="Toàn màn hình" />
+                                </StackPanel>
+                            </ui:Button>
+
+                            <ui:Button
+                                Margin="5,0,0,0"
+                                Padding="10,8"
+                                HorizontalAlignment="Stretch"
+                                Click="CaptureModeBtn_Click"
+                                Tag="Delayed3Seconds">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock
+                                        Margin="0,0,7,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="13"
+                                        Text="&#xE916;" />
+                                    <TextBlock Text="Hẹn giờ 3 giây" />
+                                </StackPanel>
+                            </ui:Button>
+                        </UniformGrid>
+
+                        <!-- Options Row -->
+                        <WrapPanel Orientation="Horizontal">
+                            <CheckBox
+                                x:Name="ChkEnableSnapHotkey"
+                                Margin="0,0,22,4"
+                                Checked="ScreenshotSubOption_Changed"
+                                Unchecked="ScreenshotSubOption_Changed"
+                                Content="Phím tắt toàn cục Ctrl + Shift + A" />
+                            <CheckBox
+                                x:Name="ChkHideBeforeSnap"
+                                Margin="0,0,22,4"
+                                Checked="ScreenshotSubOption_Changed"
+                                Unchecked="ScreenshotSubOption_Changed"
+                                Content="Ẩn cửa sổ app khi bấm nút chụp" />
+                            <CheckBox
+                                x:Name="ChkMinimizeToTray"
+                                Margin="0,0,0,4"
+                                Checked="ScreenshotSubOption_Changed"
+                                Unchecked="ScreenshotSubOption_Changed"
+                                Content="Thu xuống khay hệ thống (Tray) khi đóng để giữ phím tắt" />
+                        </WrapPanel>
+                    </StackPanel>
+                </ui:CardExpander>
+
+                <!-- Section Header: Điều khiển quạt & GPU -->
+                <TextBlock
+                    Margin="2,0,0,8"
+                    FontSize="14"
+                    FontWeight="SemiBold"
+                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                    Text="Tản nhiệt EC &amp; Ép xung GPU" />
+
+                <!-- Fan Control CardExpander (Legion 5 15ACH6H FE_D5) -->
+                <ui:CardExpander
+                    x:Name="FanCardExpander"
+                    Margin="0,0,0,10"
+                    ContentPadding="18,14,18,16"
+                    IsExpanded="True">
+                    <ui:CardExpander.Header>
+                        <Grid Margin="0,2,10,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Path
+                                Margin="2,0,14,0"
+                                Width="20"
+                                Height="20"
+                                VerticalAlignment="Center"
+                                Stretch="Uniform"
+                                Fill="{DynamicResource TextFillColorPrimaryBrush}"
+                                Data="M12,10.2A1.8,1.8 0 1,0 13.8,12A1.8,1.8 0 0,0 12,10.2M12,2C14.8,2 16.5,4.1 15.6,6.8C15.2,8 14.3,8.9 13.3,9.4C13.7,9.6 14.1,9.9 14.4,10.3C15.9,8.7 18.6,7.5 20.6,9.1C22.4,10.6 22.3,13.6 19.9,15.1C18.5,16 16.8,15.9 15.4,15.2C15,15.4 14.6,15.6 14.2,15.7C15.6,17.3 16.5,20 14.8,21.5C13.2,22.9 10.2,22.3 8.9,19.9C8.1,18.5 8.2,16.8 8.9,15.4C8.6,15.1 8.3,14.7 8.1,14.3C6.5,15.7 3.8,16.6 2.3,14.9C0.9,13.3 1.5,10.3 3.9,9C5.3,8.2 7,8.3 8.4,9C8.7,8.7 9.1,8.4 9.5,8.2C8.1,6.6 7.2,3.9 8.9,2.4C9.8,1.7 10.9,2 12,2Z" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock
+                                    FontSize="14"
+                                    FontWeight="Medium"
+                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                    Text="Điều khiển quạt (Legion 5 15ACH6H · EC FE_D5)" />
+                                <TextBlock
+                                    x:Name="FanHeaderSubText"
+                                    Margin="0,2,0,0"
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Chế độ: Tự động BIOS · Tối đa 4500 RPM" />
+                            </StackPanel>
+
+                            <!-- Quick Fan Mode Buttons -->
+                            <Border
+                                Grid.Column="2"
+                                Padding="3"
+                                VerticalAlignment="Center"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6">
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:Button
+                                        x:Name="BtnFanAuto"
+                                        Margin="0,0,2,0"
+                                        Padding="10,5"
+                                        Click="FanQuickMode_Click"
+                                        Tag="BiosAuto"
+                                        Content="BIOS Auto" />
+                                    <ui:Button
+                                        x:Name="BtnFanCurve"
+                                        Margin="0,0,2,0"
+                                        Padding="10,5"
+                                        Click="FanQuickMode_Click"
+                                        Tag="CustomCurve"
+                                        Content="Đường quạt EC" />
+                                    <ui:Button
+                                        x:Name="BtnFanMax"
+                                        Margin="0,0,2,0"
+                                        Padding="10,5"
+                                        Click="FanQuickMode_Click"
+                                        Tag="MaxSpeed"
+                                        Content="Max Fan" />
+                                    <ui:Button
+                                        x:Name="BtnFanLock"
+                                        Padding="10,5"
+                                        Click="FanQuickMode_Click"
+                                        Tag="FanLock"
+                                        ToolTip="Giữ cố định tốc độ quạt hiện tại (EC 0xAB)"
+                                        Content="Khóa RPM" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </ui:CardExpander.Header>
+
+                    <!-- Fan Curve Editor Body -->
+                    <StackPanel>
+                        <!-- Profile Tabs + Zero RPM Switch -->
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border
+                                Padding="3"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                CornerRadius="6">
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:Button
+                                        x:Name="TabCurveQuiet"
+                                        Margin="0,0,2,0"
+                                        Padding="12,4"
+                                        Click="CurveProfileTab_Click"
+                                        Tag="Quiet"
+                                        Content="Im lặng" />
+                                    <ui:Button
+                                        x:Name="TabCurveBalance"
+                                        Margin="0,0,2,0"
+                                        Padding="12,4"
+                                        Click="CurveProfileTab_Click"
+                                        Tag="Balance"
+                                        Content="Cân bằng" />
+                                    <ui:Button
+                                        x:Name="TabCurvePerf"
+                                        Padding="12,4"
+                                        Click="CurveProfileTab_Click"
+                                        Tag="Performance"
+                                        Content="Hiệu năng" />
+                                </StackPanel>
+                            </Border>
+
+                            <StackPanel
+                                Grid.Column="2"
+                                VerticalAlignment="Center"
+                                Orientation="Horizontal">
+                                <CheckBox
+                                    x:Name="ChkZeroRpmIdle"
+                                    Margin="0,0,16,0"
+                                    VerticalAlignment="Center"
+                                    Checked="FanCurveOption_Changed"
+                                    Unchecked="FanCurveOption_Changed"
+                                    Content="Zero-RPM khi mát" />
+                                <CheckBox
+                                    x:Name="ChkAutoApplyCurve"
+                                    VerticalAlignment="Center"
+                                    Checked="AutoApplyCurve_Changed"
+                                    Unchecked="AutoApplyCurve_Changed"
+                                    Content="Tự áp dụng khi đổi chế độ" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Curve Canvas + 5 Point Controls -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="290" />
+                                <ColumnDefinition Width="18" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Visual Interactive Fan Curve Canvas -->
+                            <Border
+                                Grid.Column="0"
+                                Height="215"
+                                Background="{DynamicResource ControlFillColorDefaultBrush}"
+                                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8">
+                                <Canvas
+                                    x:Name="FanCurveCanvas"
+                                    Background="Transparent"
+                                    ClipToBounds="True"
+                                    MouseLeftButtonDown="FanCurveCanvas_MouseDown"
+                                    MouseMove="FanCurveCanvas_MouseMove"
+                                    MouseLeftButtonUp="FanCurveCanvas_MouseUp"
+                                    SizeChanged="FanCurveCanvas_SizeChanged" />
+                            </Border>
+
+                            <!-- 5-Point Sliders + Hysteresis -->
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                <!-- Header Row -->
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Mốc" />
+                                    <TextBlock Grid.Column="1" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Nhiệt độ (°C)" />
+                                    <TextBlock Grid.Column="3" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Tốc độ quạt" />
+                                    <TextBlock Grid.Column="4" HorizontalAlignment="Right" FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="RPM" />
+                                </Grid>
+
+                                <!-- Point 1 -->
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" FontSize="12.5" Text="Điểm 1" />
+                                    <ui:NumberBox x:Name="PtTemp0" Grid.Column="1" Minimum="35" Maximum="95" SmallChange="1" SpinButtonPlacementMode="Compact" ValueChanged="CurvePointInput_Changed" />
+                                    <Slider x:Name="PtRpm0" Grid.Column="3" VerticalAlignment="Center" Minimum="0" Maximum="4500" SmallChange="100" LargeChange="200" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="CurvePointSlider_Changed" />
+                                    <TextBlock x:Name="PtRpmLabel0" Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" FontWeight="Medium" Text="1800" />
+                                </Grid>
+
+                                <!-- Point 2 -->
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" FontSize="12.5" Text="Điểm 2" />
+                                    <ui:NumberBox x:Name="PtTemp1" Grid.Column="1" Minimum="38" Maximum="96" SmallChange="1" SpinButtonPlacementMode="Compact" ValueChanged="CurvePointInput_Changed" />
+                                    <Slider x:Name="PtRpm1" Grid.Column="3" VerticalAlignment="Center" Minimum="1400" Maximum="4500" SmallChange="100" LargeChange="200" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="CurvePointSlider_Changed" />
+                                    <TextBlock x:Name="PtRpmLabel1" Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" FontWeight="Medium" Text="2200" />
+                                </Grid>
+
+                                <!-- Point 3 -->
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" FontSize="12.5" Text="Điểm 3" />
+                                    <ui:NumberBox x:Name="PtTemp2" Grid.Column="1" Minimum="40" Maximum="98" SmallChange="1" SpinButtonPlacementMode="Compact" ValueChanged="CurvePointInput_Changed" />
+                                    <Slider x:Name="PtRpm2" Grid.Column="3" VerticalAlignment="Center" Minimum="1400" Maximum="4500" SmallChange="100" LargeChange="200" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="CurvePointSlider_Changed" />
+                                    <TextBlock x:Name="PtRpmLabel2" Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" FontWeight="Medium" Text="2600" />
+                                </Grid>
+
+                                <!-- Point 4 -->
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" FontSize="12.5" Text="Điểm 4" />
+                                    <ui:NumberBox x:Name="PtTemp3" Grid.Column="1" Minimum="45" Maximum="100" SmallChange="1" SpinButtonPlacementMode="Compact" ValueChanged="CurvePointInput_Changed" />
+                                    <Slider x:Name="PtRpm3" Grid.Column="3" VerticalAlignment="Center" Minimum="1400" Maximum="4500" SmallChange="100" LargeChange="200" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="CurvePointSlider_Changed" />
+                                    <TextBlock x:Name="PtRpmLabel3" Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" FontWeight="Medium" Text="3500" />
+                                </Grid>
+
+                                <!-- Point 5 -->
+                                <Grid Margin="0,0,0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" FontSize="12.5" Text="Điểm 5" />
+                                    <ui:NumberBox x:Name="PtTemp4" Grid.Column="1" Minimum="50" Maximum="102" SmallChange="1" SpinButtonPlacementMode="Compact" ValueChanged="CurvePointInput_Changed" />
+                                    <Slider x:Name="PtRpm4" Grid.Column="3" VerticalAlignment="Center" Minimum="1800" Maximum="4500" SmallChange="100" LargeChange="200" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="CurvePointSlider_Changed" />
+                                    <TextBlock x:Name="PtRpmLabel4" Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" FontWeight="Medium" Text="3800" />
+                                </Grid>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Fan Curve Bottom Action Bar -->
+                        <Grid Margin="0,14,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel VerticalAlignment="Center" Orientation="Horizontal">
+                                <TextBlock VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Độ trễ nhiệt:" Margin="0,0,6,0" />
+                                <ui:NumberBox x:Name="NumHysteresis" Width="80" Minimum="2" Maximum="8" SmallChange="1" SpinButtonPlacementMode="Compact" ValueChanged="HysteresisOrAccel_Changed" />
+                                <TextBlock VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="°C" Margin="5,0,14,0" />
+                                <TextBlock VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="Gia tốc:" Margin="0,0,6,0" />
+                                <ui:NumberBox x:Name="NumAccel" Width="76" Minimum="1" Maximum="5" SmallChange="1" SpinButtonPlacementMode="Compact" ValueChanged="HysteresisOrAccel_Changed" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                <ui:Button
+                                    Margin="0,0,8,0"
+                                    Padding="12,6"
+                                    Click="ResetFanBiosBtn_Click"
+                                    Content="Khôi phục BIOS gốc" />
+                                <ui:Button
+                                    Padding="14,6"
+                                    Appearance="Primary"
+                                    Click="ApplyFanCurveBtn_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock
+                                            Margin="0,0,6,0"
+                                            VerticalAlignment="Center"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                            FontSize="12"
+                                            Text="&#xE73E;" />
+                                        <TextBlock FontWeight="SemiBold" Text="Áp dụng xuống EC" />
+                                    </StackPanel>
+                                </ui:Button>
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </ui:CardExpander>
+
+                <!-- GPU Overclock CardExpander (RTX 3060 Ampere) -->
+                <ui:CardExpander
+                    x:Name="GpuCardExpander"
+                    ContentPadding="18,14,18,16"
+                    IsExpanded="True">
+                    <ui:CardExpander.Header>
+                        <Grid Margin="0,2,10,2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                Margin="2,0,14,0"
+                                VerticalAlignment="Center"
+                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                FontSize="20"
+                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                Text="&#xEC4A;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    x:Name="GpuHeaderTitle"
+                                    FontSize="14"
+                                    FontWeight="Medium"
+                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                    Text="Ép xung GPU (NVIDIA GeForce RTX 3060 Laptop GPU)" />
+                                <TextBlock
+                                    x:Name="GpuHeaderSubText"
+                                    Margin="0,2,0,0"
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Đang áp dụng: Core +0 MHz · Memory +0 MHz" />
+                            </StackPanel>
+                        </Grid>
+                    </ui:CardExpander.Header>
+
+                    <StackPanel>
+                        <!-- Core Offset Row -->
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="170" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="125" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock FontSize="13.5" FontWeight="Medium" Text="Xung nhân (Core Offset)" />
+                                <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="MHz (-500 đến +500)" />
+                            </StackPanel>
+                            <Slider
+                                x:Name="SliderGpuCore"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                IsSnapToTickEnabled="True"
+                                LargeChange="50"
+                                Maximum="500"
+                                Minimum="-500"
+                                SmallChange="10"
+                                TickFrequency="10"
+                                ValueChanged="SliderGpuCore_ValueChanged" />
+                            <ui:NumberBox
+                                x:Name="NumGpuCore"
+                                Grid.Column="3"
+                                Maximum="500"
+                                Minimum="-500"
+                                SmallChange="10"
+                                SpinButtonPlacementMode="Compact"
+                                Value="0"
+                                ValueChanged="NumGpuCore_ValueChanged" />
+                        </Grid>
+
+                        <!-- Memory Offset Row -->
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="170" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="125" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock FontSize="13.5" FontWeight="Medium" Text="Xung bộ nhớ (Memory)" />
+                                <TextBlock FontSize="11.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="MHz (-1000 đến +3000)" />
+                            </StackPanel>
+                            <Slider
+                                x:Name="SliderGpuMem"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                IsSnapToTickEnabled="True"
+                                LargeChange="100"
+                                Maximum="3000"
+                                Minimum="-1000"
+                                SmallChange="50"
+                                TickFrequency="50"
+                                ValueChanged="SliderGpuMem_ValueChanged" />
+                            <ui:NumberBox
+                                x:Name="NumGpuMem"
+                                Grid.Column="3"
+                                Maximum="3000"
+                                Minimum="-1000"
+                                SmallChange="50"
+                                SpinButtonPlacementMode="Compact"
+                                Value="0"
+                                ValueChanged="NumGpuMem_ValueChanged" />
+                        </Grid>
+
+                        <!-- GPU OC Actions -->
+                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                            <ui:Button
+                                Margin="0,0,8,0"
+                                Padding="12,6"
+                                Click="ResetGpuOcBtn_Click"
+                                Content="Reset mặc định (0 MHz)" />
+                            <ui:Button
+                                Padding="14,6"
+                                Appearance="Primary"
+                                Click="ApplyGpuOcBtn_Click">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock
+                                        Margin="0,0,6,0"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                        FontSize="12"
+                                        Text="&#xE73E;" />
+                                    <TextBlock FontWeight="SemiBold" Text="Áp dụng GPU OC" />
+                                </StackPanel>
+                            </ui:Button>
+                        </StackPanel>
+                    </StackPanel>
+                </ui:CardExpander>
+
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Fluent 2 Floating Toast Pill (Bottom-Right Overlay, Zero Layout Shift & Zero Residual Frame) -->
+        <Border
+            x:Name="FloatingToastBorder"
+            Grid.Row="1"
+            MaxWidth="420"
+            Margin="24,0,28,22"
+            Padding="14,10"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            Panel.ZIndex="100"
+            Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}"
+            BorderBrush="{DynamicResource SurfaceStrokeColorFlyoutBrush}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Focusable="False"
+            FocusVisualStyle="{x:Null}"
+            Visibility="Collapsed">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="ToastTranslate" Y="16" />
+            </Border.RenderTransform>
+            <Border.Effect>
+                <DropShadowEffect
+                    BlurRadius="20"
+                    Direction="270"
+                    Opacity="0.38"
+                    ShadowDepth="6"
+                    Color="#000000" />
+            </Border.Effect>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Border
+                    x:Name="ToastIconBadge"
+                    Width="26"
+                    Height="26"
+                    Margin="0,0,11,0"
+                    VerticalAlignment="Center"
+                    Background="#264CC38A"
+                    CornerRadius="13">
+                    <TextBlock
+                        x:Name="ToastIconGlyph"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                        FontSize="13"
+                        Foreground="#4CC38A"
+                        Text="&#xE73E;" />
+                </Border>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                    <TextBlock
+                        x:Name="ToastTitleText"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                        TextWrapping="Wrap" />
+                    <TextBlock
+                        x:Name="ToastMessageText"
+                        Margin="0,1,0,0"
+                        FontSize="12"
+                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Button
+                    Grid.Column="2"
+                    Width="24"
+                    Height="24"
+                    Padding="0"
+                    VerticalAlignment="Top"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Click="DismissToastBtn_Click"
+                    Cursor="Hand"
+                    Focusable="False"
+                    FocusVisualStyle="{x:Null}">
+                    <TextBlock
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                        FontSize="10"
+                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                        Text="&#xE711;" />
+                </Button>
+            </Grid>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

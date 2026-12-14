@@ -1,0 +1,541 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace LegionCtl.ScreenCapture;
+
+public enum CaptureMode
+{
+    RegionAndWindow,
+    WindowOnly,
+    FullScreen,
+    Delayed3Seconds
+}
+
+public readonly record struct DetectedWindowRect(IntPtr Hwnd, Int32Rect BoundsPx, string Title);
+
+public sealed class ScreenCaptureManager : IDisposable
+{
+    private const int HOTKEY_ID_SNAP = 0x534E; // 'SN'
+    private const uint MOD_CONTROL = 0x0002;
+    private const uint MOD_SHIFT = 0x0004;
+    private const uint MOD_NOREPEAT = 0x4000;
+    private const uint VK_A = 0x41;
+
+    private const int WM_HOTKEY = 0x0312;
+    private const int WM_USER_TRAY = 0x0400 + 77;
+    private const int WM_LBUTTONUP = 0x0202;
+    private const int WM_LBUTTONDBLCLK = 0x0203;
+    private const int WM_RBUTTONUP = 0x0205;
+
+    private const uint NIM_ADD = 0x00000000;
+    private const uint NIM_MODIFY = 0x00000001;
+    private const uint NIM_DELETE = 0x00000002;
+    private const uint NIF_MESSAGE = 0x00000001;
+    private const uint NIF_ICON = 0x00000002;
+    private const uint NIF_TIP = 0x00000004;
+
+    private const uint TPM_RETURNCMD = 0x0100;
+    private const uint TPM_RIGHTBUTTON = 0x0002;
+    private const uint MF_STRING = 0x0000;
+    private const uint MF_SEPARATOR = 0x0800;
+
+    private readonly Window _ownerWindow;
+    private readonly Action<string, string, bool> _notifyCallback;
+    private readonly Action _restoreWindowCallback;
+    private readonly Action _exitAppCallback;
+
+    private IntPtr _hwnd;
+    private HwndSource? _hwndSource;
+    private bool _hotkeyRegistered;
+    private bool _trayAdded;
+    private IntPtr _hTrayIcon;
+    private bool _isCapturing;
+
+    public bool IsHotkeyActive => _hotkeyRegistered;
+
+    public ScreenCaptureManager(
+        Window ownerWindow,
+        Action<string, string, bool> notifyCallback,
+        Action restoreWindowCallback,
+        Action exitAppCallback)
+    {
+        _ownerWindow = ownerWindow;
+        _notifyCallback = notifyCallback;
+        _restoreWindowCallback = restoreWindowCallback;
+        _exitAppCallback = exitAppCallback;
+    }
+
+    public void AttachToWindow()
+    {
+        _hwnd = new WindowInteropHelper(_ownerWindow).EnsureHandle();
+        _hwndSource = HwndSource.FromHwnd(_hwnd);
+        _hwndSource?.AddHook(WndProc);
+    }
+
+    public bool SetHotkeyEnabled(bool enabled)
+    {
+        if (_hwnd == IntPtr.Zero)
+            return false;
+
+        if (!enabled)
+        {
+            if (_hotkeyRegistered)
+            {
+                UnregisterHotKey(_hwnd, HOTKEY_ID_SNAP);
+                _hotkeyRegistered = false;
+            }
+            return true;
+        }
+
+        if (_hotkeyRegistered)
+            return true;
+
+        _hotkeyRegistered = RegisterHotKey(_hwnd, HOTKEY_ID_SNAP, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_A);
+        return _hotkeyRegistered;
+    }
+
+    public void EnsureTrayIcon(bool visible)
+    {
+        if (_hwnd == IntPtr.Zero)
+            return;
+
+        if (!visible)
+        {
+            if (_trayAdded)
+            {
+                var delData = CreateNotifyData();
+                Shell_NotifyIconW(NIM_DELETE, ref delData);
+                _trayAdded = false;
+            }
+            return;
+        }
+
+        if (_trayAdded)
+            return;
+
+        if (_hTrayIcon == IntPtr.Zero)
+        {
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exePath))
+                _hTrayIcon = ExtractIconW(IntPtr.Zero, exePath, 0);
+        }
+
+        var nid = CreateNotifyData();
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_USER_TRAY;
+        nid.hIcon = _hTrayIcon;
+        nid.szTip = "Legion Control — Ctrl+Shift+A chụp màn hình";
+
+        if (Shell_NotifyIconW(NIM_ADD, ref nid))
+            _trayAdded = true;
+    }
+
+    private NOTIFYICONDATAW CreateNotifyData() => new()
+    {
+        cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+        hWnd = _hwnd,
+        uID = 1,
+        szTip = string.Empty,
+        szInfo = string.Empty,
+        szInfoTitle = string.Empty
+    };
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Program.WmShowExistingInstance)
+        {
+            _restoreWindowCallback();
+            handled = true;
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_HOTKEY && wParam.ToInt32() == HOTKEY_ID_SNAP)
+        {
+            handled = true;
+            _ = StartCaptureAsync(CaptureMode.RegionAndWindow, hideOwnerWindow: false);
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_USER_TRAY)
+        {
+            int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
+            if (mouseMsg is WM_LBUTTONUP or WM_LBUTTONDBLCLK)
+            {
+                _restoreWindowCallback();
+                handled = true;
+            }
+            else if (mouseMsg == WM_RBUTTONUP)
+            {
+                ShowTrayContextMenu();
+                handled = true;
+            }
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private void ShowTrayContextMenu()
+    {
+        IntPtr hMenu = CreatePopupMenu();
+        if (hMenu == IntPtr.Zero) return;
+
+        try
+        {
+            AppendMenuW(hMenu, MF_STRING, 1, "Chụp vùng / cửa sổ (Ctrl+Shift+A)");
+            AppendMenuW(hMenu, MF_STRING, 2, "Chụp cửa sổ nhanh");
+            AppendMenuW(hMenu, MF_STRING, 3, "Chụp toàn màn hình");
+            AppendMenuW(hMenu, MF_STRING, 4, "Chụp hẹn giờ (3 giây)");
+            AppendMenuW(hMenu, MF_SEPARATOR, 0, null);
+            AppendMenuW(hMenu, MF_STRING, 5, "Mở Legion Control");
+            AppendMenuW(hMenu, MF_STRING, 6, "Thoát hoàn toàn");
+
+            GetCursorPos(out var pt);
+            SetForegroundWindow(_hwnd);
+            int cmd = TrackPopupMenuEx(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.X, pt.Y, _hwnd, IntPtr.Zero);
+
+            switch (cmd)
+            {
+                case 1: _ = StartCaptureAsync(CaptureMode.RegionAndWindow, false); break;
+                case 2: _ = StartCaptureAsync(CaptureMode.WindowOnly, false); break;
+                case 3: _ = StartCaptureAsync(CaptureMode.FullScreen, false); break;
+                case 4: _ = StartCaptureAsync(CaptureMode.Delayed3Seconds, false); break;
+                case 5: _restoreWindowCallback(); break;
+                case 6: _exitAppCallback(); break;
+            }
+        }
+        finally
+        {
+            DestroyMenu(hMenu);
+        }
+    }
+
+    public async Task StartCaptureAsync(CaptureMode mode, bool hideOwnerWindow)
+    {
+        if (_isCapturing)
+            return;
+
+        _isCapturing = true;
+        bool wasVisible = _ownerWindow.IsVisible && _ownerWindow.WindowState != WindowState.Minimized;
+
+        try
+        {
+            if (mode == CaptureMode.Delayed3Seconds)
+            {
+                if (hideOwnerWindow && wasVisible)
+                    _ownerWindow.Hide();
+
+                _notifyCallback("Chụp hẹn giờ", "Màn hình sẽ được chụp sau 3 giây...", false);
+                await Task.Delay(3000);
+            }
+            else if (hideOwnerWindow && wasVisible)
+            {
+                _ownerWindow.Opacity = 0;
+                await Task.Delay(120);
+            }
+
+            if (mode == CaptureMode.FullScreen)
+            {
+                var fullBmp = CaptureCurrentMonitorBitmap();
+                if (hideOwnerWindow && wasVisible)
+                {
+                    _ownerWindow.Opacity = 1;
+                    if (!_ownerWindow.IsVisible) _ownerWindow.Show();
+                }
+
+                if (fullBmp is not null)
+                {
+                    Clipboard.SetImage(fullBmp);
+                    string savedPath = SaveToScreenshotsFolder(fullBmp);
+                    _notifyCallback("Đã chụp toàn màn hình", $"Đã sao chép Clipboard & lưu tại Pictures\\Screenshots\\{Path.GetFileName(savedPath)}", false);
+                }
+                return;
+            }
+
+            // Enumerate all visible desktop windows BEFORE showing our fullscreen overlay
+            var windows = EnumerateVisibleWindows(_hwnd);
+            var (screenBmp, virtBoundsPx) = CaptureVirtualScreenBitmap();
+
+            if (screenBmp is null)
+                return;
+
+            var overlay = new SnipOverlayWindow(
+                screenBmp,
+                virtBoundsPx,
+                windows,
+                windowSnapOnly: mode == CaptureMode.WindowOnly);
+
+            bool? result = overlay.ShowDialog();
+
+            if (hideOwnerWindow && wasVisible)
+            {
+                _ownerWindow.Opacity = 1;
+                if (!_ownerWindow.IsVisible)
+                    _ownerWindow.Show();
+            }
+
+            if (result == true && !string.IsNullOrEmpty(overlay.CompletionMessage))
+            {
+                _notifyCallback("Chụp màn hình", overlay.CompletionMessage, false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _ownerWindow.Opacity = 1;
+            _notifyCallback("Lỗi chụp màn hình", ex.Message, true);
+        }
+        finally
+        {
+            _isCapturing = false;
+        }
+    }
+
+    private static string SaveToScreenshotsFolder(BitmapSource bitmap)
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots");
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, $"LegionSnap_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(bitmap));
+        enc.Save(fs);
+        return path;
+    }
+
+    public static (BitmapSource? Bitmap, Int32Rect VirtualBoundsPx) CaptureVirtualScreenBitmap()
+    {
+        int x = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+        int y = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
+        int w = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
+        int h = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
+        if (w <= 0 || h <= 0)
+        {
+            w = GetSystemMetrics(0);
+            h = GetSystemMetrics(1);
+        }
+
+        var bmp = CaptureRegionGdi(x, y, w, h);
+        return (bmp, new Int32Rect(x, y, w, h));
+    }
+
+    private static BitmapSource? CaptureCurrentMonitorBitmap()
+    {
+        GetCursorPos(out var pt);
+        IntPtr hMon = MonitorFromPoint(pt, 2 /* MONITOR_DEFAULTTONEAREST */);
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (GetMonitorInfoW(hMon, ref mi))
+        {
+            int w = mi.rcMonitor.Right - mi.rcMonitor.Left;
+            int h = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+            return CaptureRegionGdi(mi.rcMonitor.Left, mi.rcMonitor.Top, w, h);
+        }
+        return CaptureVirtualScreenBitmap().Bitmap;
+    }
+
+    private static BitmapSource? CaptureRegionGdi(int x, int y, int width, int height)
+    {
+        IntPtr hdcScreen = GetDC(IntPtr.Zero);
+        if (hdcScreen == IntPtr.Zero) return null;
+
+        IntPtr hdcMem = CreateCompatibleDC(hdcScreen);
+        IntPtr hBitmap = CreateCompatibleBitmap(hdcScreen, width, height);
+        IntPtr hOld = SelectObject(hdcMem, hBitmap);
+
+        // SRCCOPY (0x00CC0020) | CAPTUREBLT (0x40000000)
+        BitBlt(hdcMem, 0, 0, width, height, hdcScreen, x, y, 0x40CC0020);
+
+        SelectObject(hdcMem, hOld);
+        DeleteDC(hdcMem);
+        ReleaseDC(IntPtr.Zero, hdcScreen);
+
+        try
+        {
+            var src = Imaging.CreateBitmapSourceFromHBitmap(
+                hBitmap,
+                IntPtr.Zero,
+                Int32Rect.Empty,
+                BitmapSizeOptions.FromEmptyOptions());
+            src.Freeze();
+            return src;
+        }
+        finally
+        {
+            DeleteObject(hBitmap);
+        }
+    }
+
+    private static List<DetectedWindowRect> EnumerateVisibleWindows(IntPtr ignoreHwnd)
+    {
+        var list = new List<DetectedWindowRect>();
+        EnumWindows((hWnd, _) =>
+        {
+            if (hWnd == ignoreHwnd || !IsWindowVisible(hWnd) || IsIconic(hWnd))
+                return true;
+
+            if (DwmGetWindowAttribute(hWnd, 14 /* DWMWA_CLOAKED */, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                return true;
+
+            if (DwmGetWindowAttribute(hWnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out RECT rect, Marshal.SizeOf<RECT>()) != 0)
+            {
+                if (!GetWindowRect(hWnd, out rect))
+                    return true;
+            }
+
+            int w = rect.Right - rect.Left;
+            int h = rect.Bottom - rect.Top;
+            if (w < 32 || h < 32)
+                return true;
+
+            var sb = new System.Text.StringBuilder(128);
+            GetWindowTextW(hWnd, sb, sb.Capacity);
+            list.Add(new DetectedWindowRect(hWnd, new Int32Rect(rect.Left, rect.Top, w, h), sb.ToString()));
+            return true;
+        }, IntPtr.Zero);
+
+        return list;
+    }
+
+    public void Dispose()
+    {
+        SetHotkeyEnabled(false);
+        EnsureTrayIcon(false);
+        if (_hTrayIcon != IntPtr.Zero)
+        {
+            DestroyIcon(_hTrayIcon);
+            _hTrayIcon = IntPtr.Zero;
+        }
+        _hwndSource?.RemoveHook(WndProc);
+    }
+
+    #region Win32 Interop
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NOTIFYICONDATAW
+    {
+        public uint cbSize;
+        public IntPtr hWnd;
+        public uint uID;
+        public uint uFlags;
+        public uint uCallbackMessage;
+        public IntPtr hIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szTip;
+        public uint dwState;
+        public uint dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szInfo;
+        public uint uTimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        public string szInfoTitle;
+        public uint dwInfoFlags;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATAW lpData);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr ExtractIconW(IntPtr hInst, string lpszExeFileName, uint nIconIndex);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CreatePopupMenu();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool AppendMenuW(IntPtr hMenu, uint uFlags, nuint uIDNewItem, string? lpNewItem);
+
+    [DllImport("user32.dll")]
+    private static extern int TrackPopupMenuEx(IntPtr hmenu, uint fuFlags, int x, int y, IntPtr hwnd, IntPtr lptpm);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyMenu(IntPtr hMenu);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int cx, int cy);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool BitBlt(IntPtr hdc, int x, int y, int cx, int cy, IntPtr hdcSrc, int x1, int y1, uint rop);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr ho);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+    #endregion
+}

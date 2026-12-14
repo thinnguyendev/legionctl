@@ -1,1 +1,7 @@
 /target
+/bin
+/obj
+/publish
+/dist
+*.user
+
