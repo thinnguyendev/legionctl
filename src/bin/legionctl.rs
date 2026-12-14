@@ -1,6 +1,6 @@
-mod battery;
-mod gpu;
-mod power;
+use legionctl::battery;
+use legionctl::gpu;
+use legionctl::power;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
