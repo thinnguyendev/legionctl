@@ -1,32 +1,26 @@
-using System.Windows;
-using Wpf.Ui.Appearance;
-using Wpf.Ui.Controls;
+using Microsoft.UI.Xaml;
 
 namespace LegionCtl;
 
 public partial class App : Application
 {
-    protected override void OnStartup(StartupEventArgs e)
+    private MainWindow? _window;
+
+    public App()
     {
-        base.OnStartup(e);
+        InitializeComponent();
+    }
 
-        var sysTheme = ApplicationThemeManager.GetSystemTheme();
-        var appTheme = sysTheme is SystemTheme.Light or SystemTheme.Sunrise or SystemTheme.Glow
-            ? ApplicationTheme.Light
-            : ApplicationTheme.Dark;
-
-        ApplicationThemeManager.Apply(appTheme, WindowBackdropType.Mica, true);
-
-        var mainWin = new MainWindow();
-        MainWindow = mainWin;
-
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        _window = new MainWindow();
         if (Program.StartMinimized)
         {
-            mainWin.StartInBackgroundTray();
+            _window.StartInBackgroundTray();
         }
         else
         {
-            mainWin.Show();
+            _window.InitializeAndActivate();
         }
     }
 }

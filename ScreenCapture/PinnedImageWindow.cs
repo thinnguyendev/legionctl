@@ -1,65 +1,88 @@
-using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
-using Microsoft.Win32;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
+using WinRT.Interop;
+using Color = Windows.UI.Color;
 
 namespace LegionCtl.ScreenCapture;
 
 public sealed class PinnedImageWindow : Window
 {
-    private readonly BitmapSource _bitmap;
-    private readonly Image _image;
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, nuint wParam, nint lParam);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private const uint WM_NCLBUTTONDOWN = 0x00A1;
+    private const nuint HTCAPTION = 2;
+
+    private readonly Bitmap _bitmap;
+    private readonly IntPtr _hwnd;
+    private readonly OverlappedPresenter _presenter;
     private readonly Border _scaleBadge;
     private readonly TextBlock _scaleText;
+    private readonly int _baseWidthPx;
+    private readonly int _baseHeightPx;
     private double _zoom = 1.0;
-    private readonly double _baseDipWidth;
-    private readonly double _baseDipHeight;
 
-    public PinnedImageWindow(BitmapSource bitmap, double initialLeftDip, double initialTopDip, double baseDipWidth, double baseDipHeight)
+    public PinnedImageWindow(Bitmap bitmap, int screenLeftPx, int screenTopPx)
     {
         _bitmap = bitmap;
-        _baseDipWidth = Math.Max(48, baseDipWidth);
-        _baseDipHeight = Math.Max(36, baseDipHeight);
+        _baseWidthPx = Math.Max(48, bitmap.Width);
+        _baseHeightPx = Math.Max(36, bitmap.Height);
 
         Title = "Ghim ảnh — Legion Control";
-        WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
-        Topmost = true;
-        ShowInTaskbar = false;
-        SizeToContent = SizeToContent.WidthAndHeight;
-        WindowStartupLocation = WindowStartupLocation.Manual;
-        Left = initialLeftDip - 12;
-        Top = initialTopDip - 12;
+        _hwnd = WindowNative.GetWindowHandle(this);
 
-        _image = new Image
+        _presenter = OverlappedPresenter.CreateForContextMenu();
+        _presenter.SetBorderAndTitleBar(false, false);
+        _presenter.IsAlwaysOnTop = true;
+        _presenter.IsResizable = false;
+        _presenter.IsMaximizable = false;
+        _presenter.IsMinimizable = false;
+        AppWindow.SetPresenter(_presenter);
+        AppWindow.IsShownInSwitchers = false;
+
+        int cornerPref = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(_hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref cornerPref, sizeof(int));
+
+        AppWindow.MoveAndResize(new RectInt32(screenLeftPx, screenTopPx, _baseWidthPx + 4, _baseHeightPx + 4));
+
+        var wb = Win32ClipboardAndDialog.BitmapToWriteableBitmap(_bitmap);
+        var img = new Microsoft.UI.Xaml.Controls.Image
         {
-            Source = _bitmap,
-            Width = _baseDipWidth,
-            Height = _baseDipHeight,
-            Stretch = Stretch.Fill
+            Source = wb,
+            Stretch = Stretch.Fill,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
         };
-        RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
 
         _scaleText = new TextBlock
         {
             Text = "100%",
-            Foreground = Brushes.White,
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold
+            Foreground = new SolidColorBrush(Colors.White),
+            FontSize = 11.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
         };
 
         _scaleBadge = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(190, 24, 24, 28)),
+            Background = new SolidColorBrush(Color.FromArgb(205, 24, 24, 28)),
             CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(7, 3, 7, 3),
+            Padding = new Thickness(8, 3, 8, 3),
             Margin = new Thickness(8),
-            HorizontalAlignment = HorizontalAlignment.Right,
+            HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
             Visibility = Visibility.Collapsed,
             Child = _scaleText
@@ -67,132 +90,112 @@ public sealed class PinnedImageWindow : Window
 
         var closeBtn = new Button
         {
-            Width = 24,
-            Height = 24,
+            Width = 26,
+            Height = 26,
+            Padding = new Thickness(0),
             Margin = new Thickness(6),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
-            Background = new SolidColorBrush(Color.FromArgb(180, 28, 28, 32)),
-            Foreground = Brushes.White,
+            Background = new SolidColorBrush(Color.FromArgb(185, 28, 28, 32)),
             BorderThickness = new Thickness(0),
-            Cursor = Cursors.Hand,
-            Focusable = false,
             Visibility = Visibility.Collapsed,
-            Content = new TextBlock
-            {
-                Text = "\uE711",
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 10,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 10, Foreground = new SolidColorBrush(Colors.White) }
         };
         closeBtn.Click += (_, _) => Close();
 
-        var innerGrid = new Grid();
-        innerGrid.Children.Add(_image);
-        innerGrid.Children.Add(_scaleBadge);
-        innerGrid.Children.Add(closeBtn);
+        var grid = new Grid();
+        grid.Children.Add(img);
+        grid.Children.Add(_scaleBadge);
+        grid.Children.Add(closeBtn);
 
-        var frame = new Border
+        var outerBorder = new Border
         {
-            Margin = new Thickness(12),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(210, 96, 205, 255)),
-            BorderThickness = new Thickness(1.5),
-            CornerRadius = new CornerRadius(4),
-            Background = new SolidColorBrush(Color.FromRgb(24, 24, 28)),
-            Child = innerGrid,
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 18,
-                ShadowDepth = 4,
-                Direction = 270,
-                Opacity = 0.48,
-                Color = Colors.Black
-            }
+            BorderBrush = new SolidColorBrush(Color.FromArgb(220, 96, 205, 255)),
+            BorderThickness = new Thickness(2),
+            Background = new SolidColorBrush(Color.FromArgb(255, 24, 24, 28)),
+            Child = grid
         };
 
-        frame.MouseEnter += (_, _) => closeBtn.Visibility = Visibility.Visible;
-        frame.MouseLeave += (_, _) => closeBtn.Visibility = Visibility.Collapsed;
+        outerBorder.PointerEntered += (_, _) => closeBtn.Visibility = Visibility.Visible;
+        outerBorder.PointerExited += (_, _) => closeBtn.Visibility = Visibility.Collapsed;
 
-        var menu = new ContextMenu();
-        var miCopy = new MenuItem { Header = "Sao chép ảnh (Ctrl+C)" };
-        miCopy.Click += (_, _) => CopyToClipboard();
-        var miSave = new MenuItem { Header = "Lưu thành file PNG... (Ctrl+S)" };
+        // Native WinUI 3 MenuFlyout
+        var flyout = new MenuFlyout();
+        var miCopy = new MenuFlyoutItem { Text = "Sao chép ảnh", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        miCopy.Click += (_, _) => Win32ClipboardAndDialog.SetClipboardBitmap(_bitmap);
+
+        var miSave = new MenuFlyoutItem { Text = "Lưu thành file PNG...", Icon = new FontIcon { Glyph = "\uE74E" } };
         miSave.Click += (_, _) => SaveToFile();
-        var miResetZoom = new MenuItem { Header = "Kích thước gốc (100%)" };
-        miResetZoom.Click += (_, _) => SetZoom(1.0);
-        var miTopmost = new MenuItem { Header = "Luôn nổi trên cùng", IsCheckable = true, IsChecked = true };
-        miTopmost.Click += (_, _) => Topmost = miTopmost.IsChecked;
-        var miClose = new MenuItem { Header = "Đóng ghim (Esc)" };
+
+        var miReset = new MenuFlyoutItem { Text = "Kích thước gốc (100%)", Icon = new FontIcon { Glyph = "\uE740" } };
+        miReset.Click += (_, _) => ApplyZoom(1.0);
+
+        var miTopmost = new ToggleMenuFlyoutItem { Text = "Luôn nổi trên cùng", IsChecked = true };
+        miTopmost.Click += (_, _) => _presenter.IsAlwaysOnTop = miTopmost.IsChecked;
+
+        var miClose = new MenuFlyoutItem { Text = "Đóng ghim", Icon = new FontIcon { Glyph = "\uE711" } };
         miClose.Click += (_, _) => Close();
 
-        menu.Items.Add(miCopy);
-        menu.Items.Add(miSave);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(miResetZoom);
-        menu.Items.Add(miTopmost);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(miClose);
-        frame.ContextMenu = menu;
+        flyout.Items.Add(miCopy);
+        flyout.Items.Add(miSave);
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        flyout.Items.Add(miReset);
+        flyout.Items.Add(miTopmost);
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        flyout.Items.Add(miClose);
+        outerBorder.ContextFlyout = flyout;
 
-        Content = frame;
-
-        MouseLeftButtonDown += (_, e) =>
+        outerBorder.PointerPressed += (_, e) =>
         {
-            if (e.ClickCount == 2)
+            if (e.GetCurrentPoint(outerBorder).Properties.IsLeftButtonPressed)
             {
-                CopyToClipboard();
-                Close();
-                return;
+                ReleaseCapture();
+                SendMessageW(_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
             }
-            try { DragMove(); } catch { }
         };
 
-        MouseWheel += (_, e) =>
+        outerBorder.DoubleTapped += (_, _) =>
         {
-            double factor = e.Delta > 0 ? 1.1 : (1.0 / 1.1);
-            SetZoom(Math.Clamp(_zoom * factor, 0.25, 3.5));
+            Win32ClipboardAndDialog.SetClipboardBitmap(_bitmap);
+            Close();
         };
 
-        KeyDown += (_, e) =>
+        outerBorder.PointerWheelChanged += (_, e) =>
         {
-            if (e.Key == Key.Escape) Close();
-            else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) CopyToClipboard();
-            else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) SaveToFile();
+            int delta = e.GetCurrentPoint(outerBorder).Properties.MouseWheelDelta;
+            double factor = delta > 0 ? 1.12 : (1.0 / 1.12);
+            ApplyZoom(Math.Clamp(_zoom * factor, 0.25, 3.5));
         };
+
+        outerBorder.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Escape)
+                Close();
+        };
+
+        Content = outerBorder;
+        Closed += (_, _) => _bitmap.Dispose();
     }
 
-    private async void SetZoom(double newZoom)
+    private async void ApplyZoom(double newZoom)
     {
         _zoom = newZoom;
-        _image.Width = _baseDipWidth * _zoom;
-        _image.Height = _baseDipHeight * _zoom;
+        int nw = Math.Max(48, (int)Math.Round(_baseWidthPx * _zoom) + 4);
+        int nh = Math.Max(36, (int)Math.Round(_baseHeightPx * _zoom) + 4);
+        AppWindow.Resize(new SizeInt32(nw, nh));
+
         _scaleText.Text = $"{(int)Math.Round(_zoom * 100)}%";
         _scaleBadge.Visibility = Visibility.Visible;
         await Task.Delay(900);
         _scaleBadge.Visibility = Visibility.Collapsed;
     }
 
-    private void CopyToClipboard()
-    {
-        try { Clipboard.SetImage(_bitmap); } catch { }
-    }
-
     private void SaveToFile()
     {
-        var dlg = new SaveFileDialog
+        string? path = Win32ClipboardAndDialog.ShowSavePngDialog(_hwnd, $"LegionSnap_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        if (!string.IsNullOrEmpty(path))
         {
-            Filter = "PNG Image (*.png)|*.png",
-            FileName = $"LegionSnap_{DateTime.Now:yyyyMMdd_HHmmss}.png",
-            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
-        };
-        if (dlg.ShowDialog(this) == true)
-        {
-            using var fs = new FileStream(dlg.FileName, FileMode.Create, FileAccess.Write);
-            var enc = new PngBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(_bitmap));
-            enc.Save(fs);
+            _bitmap.Save(path, ImageFormat.Png);
         }
     }
 }

@@ -1,15 +1,28 @@
-using System.IO;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
-using System.Windows.Shapes;
-using Microsoft.Win32;
-using Path = System.Windows.Shapes.Path;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
+using Windows.Graphics;
+using Windows.System;
+using WinRT.Interop;
+using Color = Windows.UI.Color;
+using Point = Windows.Foundation.Point;
+using Rect = Windows.Foundation.Rect;
+using XamlImage = Microsoft.UI.Xaml.Controls.Image;
+using XamlPath = Microsoft.UI.Xaml.Shapes.Path;
+using XamlRectangle = Microsoft.UI.Xaml.Shapes.Rectangle;
 
 namespace LegionCtl.ScreenCapture;
 
@@ -27,26 +40,58 @@ public enum AnnotationTool
 
 public sealed class SnipOverlayWindow : Window
 {
-    private readonly BitmapSource _screenBmp;
+    private sealed class AnnotationRecord
+    {
+        public required AnnotationTool Tool { get; init; }
+        public required UIElement VisualElement { get; init; }
+        public required Color Color { get; init; }
+        public double ThicknessDip { get; init; }
+        public Rect BoundsDip { get; set; }
+        public Point StartDip { get; init; }
+        public Point EndDip { get; set; }
+        public List<Point> PenPointsDip { get; } = [];
+        public int StepNumber { get; init; }
+        public string TextContent { get; init; } = string.Empty;
+        public double FontSizeDip { get; init; }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private static readonly IntPtr HwndTopMost = new(-1);
+    private const uint SwpShowWindow = 0x0040;
+
+    private readonly TaskCompletionSource<bool> _tcs = new();
+    private bool _completedOk;
+
+    private readonly IntPtr _hwnd;
+    private readonly Bitmap _screenGdiBmp;
     private readonly byte[] _rawPixelsBgra;
     private readonly int _stride;
-    private readonly Int32Rect _virtBoundsPx;
+    private readonly int _bmpWidth;
+    private readonly int _bmpHeight;
+    private readonly RectInt32 _virtBoundsPx;
     private readonly List<DetectedWindowRect> _windows;
     private readonly bool _windowSnapOnly;
 
     private readonly Grid _rootGrid;
-    private readonly Path _dimMaskPath;
-    private readonly RectangleGeometry _fullGeo;
-    private readonly RectangleGeometry _holeGeo;
-    private readonly Border _selectionBorder;
+    private readonly XamlRectangle _dimTop;
+    private readonly XamlRectangle _dimBottom;
+    private readonly XamlRectangle _dimLeft;
+    private readonly XamlRectangle _dimRight;
+
     private readonly Canvas _annotationCanvas;
     private readonly Canvas _uiOverlayCanvas;
+    private readonly Border _selectionBorder;
     private readonly Border _sizeBadge;
     private readonly TextBlock _sizeBadgeText;
 
     // Magnifier Loupe
     private readonly Border _loupeCard;
-    private readonly Image _loupeImage;
+    private readonly WriteableBitmap _loupeWb;
     private readonly Border _loupeColorSwatch;
     private readonly TextBlock _loupeHexText;
     private readonly TextBlock _loupeCoordText;
@@ -59,110 +104,116 @@ public sealed class SnipOverlayWindow : Window
     private readonly List<Border> _colorDots = new();
     private readonly List<Border> _strokeDots = new();
 
-    // Selection & Interaction State
+    private readonly XamlRectangle[] _handleRects = new XamlRectangle[8];
+
+    // Selection State
     private bool _hasSelection;
     private bool _isDraggingNew;
     private bool _isMovingSelection;
-    private int _activeResizeHandle = -1; // 0..7
-    private Point _mouseDownDip;
+    private int _activeResizeHandle = -1;
+    private Point _pointerDownDip;
     private Rect _selectionDip;
     private Rect _selectionAtDragStartDip;
     private Rect? _hoveredWindowDip;
     private string _hoveredWindowTitle = string.Empty;
 
-    private readonly Rectangle[] _handleRects = new Rectangle[8];
-
     // Annotation State
     private AnnotationTool _activeTool = AnnotationTool.None;
-    private Color _strokeColor = Color.FromRgb(255, 59, 48);
+    private Color _strokeColor = Color.FromArgb(255, 255, 59, 48);
     private double _strokeThickness = 3.0;
     private int _stepCounter = 1;
-    private readonly Stack<UIElement> _undoStack = new();
+    private readonly Stack<AnnotationRecord> _undoStack = new();
 
     private bool _isDrawingShape;
-    private Point _drawStartDip;
-    private UIElement? _currentPreviewElement;
+    private AnnotationRecord? _activeRecord;
     private Polyline? _currentPenLine;
     private TextBox? _activeTextBox;
 
     public string CompletionMessage { get; private set; } = string.Empty;
 
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-    private static readonly IntPtr HwndTopMost = new(-1);
-    private const uint SwpShowWindow = 0x0040;
-
     public SnipOverlayWindow(
-        BitmapSource screenBmp,
-        Int32Rect virtBoundsPx,
+        Bitmap screenGdiBmp,
+        RectInt32 virtBoundsPx,
         List<DetectedWindowRect> windows,
         bool windowSnapOnly)
     {
-        _screenBmp = screenBmp.Format == PixelFormats.Bgra32
-            ? screenBmp
-            : new FormatConvertedBitmap(screenBmp, PixelFormats.Bgra32, null, 0);
-        if (!_screenBmp.IsFrozen) _screenBmp.Freeze();
-
+        _screenGdiBmp = screenGdiBmp;
+        _bmpWidth = screenGdiBmp.Width;
+        _bmpHeight = screenGdiBmp.Height;
         _virtBoundsPx = virtBoundsPx;
         _windows = windows;
         _windowSnapOnly = windowSnapOnly;
 
-        _stride = _screenBmp.PixelWidth * 4;
-        _rawPixelsBgra = new byte[_stride * _screenBmp.PixelHeight];
-        _screenBmp.CopyPixels(_rawPixelsBgra, _stride, 0);
+        _stride = _bmpWidth * 4;
+        _rawPixelsBgra = new byte[_stride * _bmpHeight];
+        var lockData = _screenGdiBmp.LockBits(new System.Drawing.Rectangle(0, 0, _bmpWidth, _bmpHeight), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < _bmpHeight; y++)
+                Marshal.Copy(lockData.Scan0 + y * lockData.Stride, _rawPixelsBgra, y * _stride, _stride);
+        }
+        finally
+        {
+            _screenGdiBmp.UnlockBits(lockData);
+        }
 
         Title = "Chụp màn hình — Legion Control";
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        Topmost = true;
-        ShowInTaskbar = false;
-        Cursor = Cursors.Cross;
-        Background = Brushes.Black;
-        Focusable = true;
+        _hwnd = WindowNative.GetWindowHandle(this);
 
-        _rootGrid = new Grid { ClipToBounds = true };
+        var presenter = OverlappedPresenter.Create();
+        presenter.SetBorderAndTitleBar(false, false);
+        presenter.IsAlwaysOnTop = true;
+        presenter.IsResizable = false;
+        presenter.IsMaximizable = false;
+        presenter.IsMinimizable = false;
+        AppWindow.SetPresenter(presenter);
+        AppWindow.IsShownInSwitchers = false;
 
-        // 1. Frozen Screen Background Image
-        var bgImage = new Image
+        _rootGrid = new Grid
         {
-            Source = _screenBmp,
+            Background = new SolidColorBrush(Colors.Black),
+            IsTabStop = true
+        };
+
+        var screenWb = new WriteableBitmap(_bmpWidth, _bmpHeight);
+        using (var s = screenWb.PixelBuffer.AsStream())
+        {
+            s.Write(_rawPixelsBgra, 0, _rawPixelsBgra.Length);
+        }
+        screenWb.Invalidate();
+
+        var bgImage = new XamlImage
+        {
+            Source = screenWb,
             Stretch = Stretch.Fill,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch
         };
-        RenderOptions.SetBitmapScalingMode(bgImage, BitmapScalingMode.HighQuality);
         _rootGrid.Children.Add(bgImage);
 
-        // 2. Dimming Mask outside selection/hovered window
-        _fullGeo = new RectangleGeometry(new Rect(0, 0, 4000, 3000));
-        _holeGeo = new RectangleGeometry(new Rect(0, 0, 0, 0));
-        var combinedGeo = new CombinedGeometry(GeometryCombineMode.Exclude, _fullGeo, _holeGeo);
-        _dimMaskPath = new Path
-        {
-            Data = combinedGeo,
-            Fill = new SolidColorBrush(Color.FromArgb(125, 0, 0, 0)),
-            IsHitTestVisible = false
-        };
-        _rootGrid.Children.Add(_dimMaskPath);
+        // 4 Dimming bands around clear selection hole
+        var dimCanvas = new Canvas { IsHitTestVisible = false };
+        var dimBrush = new SolidColorBrush(Color.FromArgb(128, 0, 0, 0));
+        _dimTop = new XamlRectangle { Fill = dimBrush };
+        _dimBottom = new XamlRectangle { Fill = dimBrush };
+        _dimLeft = new XamlRectangle { Fill = dimBrush };
+        _dimRight = new XamlRectangle { Fill = dimBrush };
+        dimCanvas.Children.Add(_dimTop);
+        dimCanvas.Children.Add(_dimBottom);
+        dimCanvas.Children.Add(_dimLeft);
+        dimCanvas.Children.Add(_dimRight);
+        _rootGrid.Children.Add(dimCanvas);
 
-        // 3. Annotation Canvas (clipped to selection during export, live drawn in DIPs)
-        _annotationCanvas = new Canvas
-        {
-            Background = Brushes.Transparent,
-            IsHitTestVisible = false
-        };
+        _annotationCanvas = new Canvas { Background = new SolidColorBrush(Colors.Transparent), IsHitTestVisible = false };
         _rootGrid.Children.Add(_annotationCanvas);
 
-        // 4. UI Overlay Canvas (Selection border, handles, size badge, loupe, toolbar)
-        _uiOverlayCanvas = new Canvas { Background = Brushes.Transparent };
+        _uiOverlayCanvas = new Canvas { Background = new SolidColorBrush(Colors.Transparent) };
         _rootGrid.Children.Add(_uiOverlayCanvas);
 
         _selectionBorder = new Border
         {
-            BorderBrush = new SolidColorBrush(Color.FromRgb(0, 183, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 0, 183, 255)),
             BorderThickness = new Thickness(2),
-            Background = Brushes.Transparent,
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false
         };
@@ -170,18 +221,16 @@ public sealed class SnipOverlayWindow : Window
 
         for (int i = 0; i < 8; i++)
         {
-            var h = new Rectangle
+            var h = new XamlRectangle
             {
                 Width = 9,
                 Height = 9,
-                Fill = Brushes.White,
-                Stroke = new SolidColorBrush(Color.FromRgb(0, 150, 255)),
+                Fill = new SolidColorBrush(Colors.White),
+                Stroke = new SolidColorBrush(Color.FromArgb(255, 0, 150, 255)),
                 StrokeThickness = 1.5,
                 RadiusX = 2,
                 RadiusY = 2,
-                Visibility = Visibility.Collapsed,
-                Cursor = GetHandleCursor(i),
-                Tag = i
+                Visibility = Visibility.Collapsed
             };
             _handleRects[i] = h;
             _uiOverlayCanvas.Children.Add(h);
@@ -189,13 +238,13 @@ public sealed class SnipOverlayWindow : Window
 
         _sizeBadgeText = new TextBlock
         {
-            Foreground = Brushes.White,
+            Foreground = new SolidColorBrush(Colors.White),
             FontSize = 11.5,
-            FontWeight = FontWeights.Medium
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
         };
         _sizeBadge = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(215, 22, 24, 28)),
+            Background = new SolidColorBrush(Color.FromArgb(220, 22, 24, 28)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(4),
@@ -206,41 +255,42 @@ public sealed class SnipOverlayWindow : Window
         };
         _uiOverlayCanvas.Children.Add(_sizeBadge);
 
-        // 5. Magnifier Loupe Card
-        (_loupeCard, _loupeImage, _loupeColorSwatch, _loupeHexText, _loupeCoordText) = BuildLoupeCard();
+        _loupeWb = new WriteableBitmap(31, 23);
+        (_loupeCard, _loupeColorSwatch, _loupeHexText, _loupeCoordText) = BuildLoupeCard(_loupeWb);
         _uiOverlayCanvas.Children.Add(_loupeCard);
 
-        // 6. Floating Annotation Toolbar + Style Subbar
         (_toolbarContainer, _styleSubBar) = BuildFloatingToolbar();
         _uiOverlayCanvas.Children.Add(_toolbarContainer);
 
         Content = _rootGrid;
 
-        SourceInitialized += OnOverlaySourceInitialized;
-        SizeChanged += (_, e) => _fullGeo.Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height);
-        Loaded += (_, _) =>
+        _rootGrid.SizeChanged += (_, _) => UpdateDimBands(_hasSelection ? _selectionDip : (_hoveredWindowDip ?? new Rect(0, 0, 0, 0)));
+        _rootGrid.PointerPressed += OnOverlayPointerPressed;
+        _rootGrid.PointerMoved += OnOverlayPointerMoved;
+        _rootGrid.PointerReleased += OnOverlayPointerReleased;
+        _rootGrid.DoubleTapped += OnOverlayDoubleTapped;
+        _rootGrid.KeyDown += OnOverlayKeyDown;
+
+        Closed += (_, _) =>
         {
-            Activate();
-            Focus();
+            _screenGdiBmp.Dispose();
+            _tcs.TrySetResult(_completedOk);
         };
-
-        MouseDown += OnOverlayMouseDown;
-        MouseMove += OnOverlayMouseMove;
-        MouseUp += OnOverlayMouseUp;
-        MouseDoubleClick += OnOverlayDoubleClick;
-        KeyDown += OnOverlayKeyDown;
     }
 
-    private void OnOverlaySourceInitialized(object? sender, EventArgs e)
+    public Task<bool> ShowAndWaitAsync()
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        SetWindowPos(hwnd, HwndTopMost, _virtBoundsPx.X, _virtBoundsPx.Y, _virtBoundsPx.Width, _virtBoundsPx.Height, SwpShowWindow);
+        Activate();
+        SetWindowPos(_hwnd, HwndTopMost, _virtBoundsPx.X, _virtBoundsPx.Y, _virtBoundsPx.Width, _virtBoundsPx.Height, SwpShowWindow);
+        SetForegroundWindow(_hwnd);
+        _rootGrid.Focus(FocusState.Programmatic);
+        return _tcs.Task;
     }
 
-    private double ScaleX => ActualWidth > 1 ? _screenBmp.PixelWidth / ActualWidth : 1.0;
-    private double ScaleY => ActualHeight > 1 ? _screenBmp.PixelHeight / ActualHeight : 1.0;
+    private double ScaleX => _rootGrid.ActualWidth > 1 ? _bmpWidth / _rootGrid.ActualWidth : 1.0;
+    private double ScaleY => _rootGrid.ActualHeight > 1 ? _bmpHeight / _rootGrid.ActualHeight : 1.0;
 
-    private Rect PxRectToDip(Int32Rect rPx)
+    private Rect PxRectToDip(RectInt32 rPx)
     {
         double sx = ScaleX;
         double sy = ScaleY;
@@ -251,33 +301,54 @@ public sealed class SnipOverlayWindow : Window
             rPx.Height / sy);
     }
 
-    private Int32Rect DipRectToBmpPx(Rect rDip)
+    private RectInt32 DipRectToBmpPx(Rect rDip)
     {
         double sx = ScaleX;
         double sy = ScaleY;
-        int x = Math.Clamp((int)Math.Round(rDip.X * sx), 0, _screenBmp.PixelWidth - 1);
-        int y = Math.Clamp((int)Math.Round(rDip.Y * sy), 0, _screenBmp.PixelHeight - 1);
-        int w = Math.Clamp((int)Math.Round(rDip.Width * sx), 1, _screenBmp.PixelWidth - x);
-        int h = Math.Clamp((int)Math.Round(rDip.Height * sy), 1, _screenBmp.PixelHeight - y);
-        return new Int32Rect(x, y, w, h);
+        int x = Math.Clamp((int)Math.Round(rDip.X * sx), 0, _bmpWidth - 1);
+        int y = Math.Clamp((int)Math.Round(rDip.Y * sy), 0, _bmpHeight - 1);
+        int w = Math.Clamp((int)Math.Round(rDip.Width * sx), 1, _bmpWidth - x);
+        int h = Math.Clamp((int)Math.Round(rDip.Height * sy), 1, _bmpHeight - y);
+        return new RectInt32(x, y, w, h);
     }
 
-    private static Cursor GetHandleCursor(int index) => index switch
+    private void UpdateDimBands(Rect hole)
     {
-        0 or 7 => Cursors.SizeNWSE,
-        2 or 5 => Cursors.SizeNESW,
-        1 or 6 => Cursors.SizeNS,
-        _ => Cursors.SizeWE
-    };
+        double W = Math.Max(0, _rootGrid.ActualWidth);
+        double H = Math.Max(0, _rootGrid.ActualHeight);
 
-    #region Loupe & Toolbar Construction
+        if (hole.Width <= 0 || hole.Height <= 0)
+        {
+            Canvas.SetLeft(_dimTop, 0); Canvas.SetTop(_dimTop, 0);
+            _dimTop.Width = W; _dimTop.Height = H;
+            _dimBottom.Width = _dimLeft.Width = _dimRight.Width = 0;
+            return;
+        }
 
-    private static (Border Card, Image Img, Border Swatch, TextBlock Hex, TextBlock Coord) BuildLoupeCard()
+        double l = Math.Clamp(hole.Left, 0, W);
+        double t = Math.Clamp(hole.Top, 0, H);
+        double r = Math.Clamp(hole.Right, l, W);
+        double b = Math.Clamp(hole.Bottom, t, H);
+
+        Canvas.SetLeft(_dimTop, 0); Canvas.SetTop(_dimTop, 0);
+        _dimTop.Width = W; _dimTop.Height = t;
+
+        Canvas.SetLeft(_dimBottom, 0); Canvas.SetTop(_dimBottom, b);
+        _dimBottom.Width = W; _dimBottom.Height = Math.Max(0, H - b);
+
+        Canvas.SetLeft(_dimLeft, 0); Canvas.SetTop(_dimLeft, t);
+        _dimLeft.Width = l; _dimLeft.Height = Math.Max(0, b - t);
+
+        Canvas.SetLeft(_dimRight, r); Canvas.SetTop(_dimRight, t);
+        _dimRight.Width = Math.Max(0, W - r); _dimRight.Height = Math.Max(0, b - t);
+    }
+
+    #region Loupe & Floating Toolbar Construction
+
+    private static (Border Card, Border Swatch, TextBlock Hex, TextBlock Coord) BuildLoupeCard(WriteableBitmap loupeWb)
     {
-        var img = new Image { Width = 124, Height = 92, Stretch = Stretch.Fill };
-        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.NearestNeighbor);
-
-        var imgGrid = new Grid { Width = 124, Height = 92, ClipToBounds = true };
+        var img = new XamlImage { Source = loupeWb, Width = 124, Height = 92, Stretch = Stretch.Fill };
+        var imgGrid = new Grid { Width = 124, Height = 92 };
         imgGrid.Children.Add(img);
         imgGrid.Children.Add(new Line
         {
@@ -294,9 +365,8 @@ public sealed class SnipOverlayWindow : Window
 
         var coordTxt = new TextBlock
         {
-            Foreground = new SolidColorBrush(Color.FromRgb(210, 215, 222)),
-            FontSize = 11,
-            Margin = new Thickness(0, 0, 0, 3)
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 210, 215, 222)),
+            FontSize = 11
         };
 
         var swatch = new Border
@@ -304,33 +374,31 @@ public sealed class SnipOverlayWindow : Window
             Width = 13,
             Height = 13,
             CornerRadius = new CornerRadius(3),
-            BorderBrush = Brushes.White,
+            BorderBrush = new SolidColorBrush(Colors.White),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
 
         var hexTxt = new TextBlock
         {
-            Foreground = Brushes.White,
+            Foreground = new SolidColorBrush(Colors.White),
             FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         row.Children.Add(swatch);
         row.Children.Add(hexTxt);
 
         var hintTxt = new TextBlock
         {
             Text = "Nhấn C chép màu · Esc hủy",
-            Foreground = new SolidColorBrush(Color.FromRgb(145, 152, 162)),
-            FontSize = 10,
-            Margin = new Thickness(0, 3, 0, 0)
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 145, 152, 162)),
+            FontSize = 10
         };
 
-        var infoPanel = new StackPanel { Margin = new Thickness(8, 6, 8, 6) };
+        var infoPanel = new StackPanel { Padding = new Thickness(8, 6, 8, 6), Spacing = 3 };
         infoPanel.Children.Add(coordTxt);
         infoPanel.Children.Add(row);
         infoPanel.Children.Add(hintTxt);
@@ -341,23 +409,21 @@ public sealed class SnipOverlayWindow : Window
 
         var card = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(238, 24, 26, 30)),
+            Background = new SolidColorBrush(Color.FromArgb(242, 24, 26, 30)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(95, 255, 255, 255)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(7),
-            ClipToBounds = true,
             IsHitTestVisible = false,
             Visibility = Visibility.Collapsed,
-            Child = outerStack,
-            Effect = new DropShadowEffect { BlurRadius = 14, ShadowDepth = 4, Opacity = 0.45 }
+            Child = outerStack
         };
 
-        return (card, img, swatch, hexTxt, coordTxt);
+        return (card, swatch, hexTxt, coordTxt);
     }
 
     private (StackPanel Container, Border StyleSubBar) BuildFloatingToolbar()
     {
-        var mainBar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var mainBar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
 
         AddToolBtn(mainBar, AnnotationTool.Rectangle, "\uE739", "Khung chữ nhật");
         AddToolBtn(mainBar, AnnotationTool.Ellipse, "\uEA3A", "Khoanh tròn / Elip");
@@ -369,61 +435,46 @@ public sealed class SnipOverlayWindow : Window
 
         mainBar.Children.Add(MakeToolbarDivider());
 
-        AddActionBtn(mainBar, "\uE7A7", "Hoàn tác (Ctrl+Z)", null, () => UndoLastAnnotation());
-        AddActionBtn(mainBar, "\uE718", "Ghim ảnh nổi trên màn hình (Ctrl+P)", null, () => FinishWithPin());
-        AddActionBtn(mainBar, "\uE74E", "Lưu thành file PNG (Ctrl+S)", null, () => FinishWithSave());
-        AddActionBtn(mainBar, "\uE711", "Hủy chụp (Esc)", Color.FromRgb(255, 115, 115), () => CancelSnip());
+        AddActionBtn(mainBar, "\uE7A7", "Hoàn tác (Ctrl+Z)", null, UndoLastAnnotation);
+        AddActionBtn(mainBar, "\uE718", "Ghim ảnh nổi trên màn hình (Ctrl+P)", null, FinishWithPin);
+        AddActionBtn(mainBar, "\uE74E", "Lưu thành file PNG (Ctrl+S)", null, FinishWithSave);
+        AddActionBtn(mainBar, "\uE711", "Hủy chụp (Esc)", Color.FromArgb(255, 255, 115, 115), CancelSnip);
 
         // Primary Copy/Done button
+        var doneStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        doneStack.Children.Add(new FontIcon { Glyph = "\uE73E", FontSize = 12, Foreground = new SolidColorBrush(Colors.White) });
+        doneStack.Children.Add(new TextBlock
+        {
+            Text = "Copy",
+            Foreground = new SolidColorBrush(Colors.White),
+            FontSize = 12.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
         var doneBtn = new Border
         {
-            Background = new SolidColorBrush(Color.FromRgb(18, 132, 255)),
+            Background = new SolidColorBrush(Color.FromArgb(255, 18, 132, 255)),
             CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(11, 5, 11, 5),
-            Margin = new Thickness(5, 0, 0, 0),
-            Cursor = Cursors.Hand,
-            ToolTip = "Sao chép vào Clipboard (Enter / Nhấp đúp)",
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "\uE73E",
-                        FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                        Foreground = Brushes.White,
-                        FontSize = 12,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(0, 0, 5, 0)
-                    },
-                    new TextBlock
-                    {
-                        Text = "Copy",
-                        Foreground = Brushes.White,
-                        FontSize = 12.5,
-                        FontWeight = FontWeights.SemiBold,
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
-                }
-            }
+            Padding = new Thickness(12, 5, 12, 5),
+            Margin = new Thickness(4, 0, 0, 0),
+            Child = doneStack
         };
-        doneBtn.MouseLeftButtonDown += (_, e) => { e.Handled = true; FinishWithCopy(); };
+        ToolTipService.SetToolTip(doneBtn, "Sao chép vào Clipboard (Enter / Nhấp đúp)");
+        doneBtn.PointerPressed += (_, e) => { e.Handled = true; FinishWithCopy(); };
         mainBar.Children.Add(doneBtn);
 
         var mainBarBorder = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(244, 30, 32, 37)),
+            Background = new SolidColorBrush(Color.FromArgb(245, 30, 32, 37)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(6, 5, 6, 5),
-            Child = mainBar,
-            Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 4, Opacity = 0.45 }
+            Child = mainBar
         };
 
-        // Style Subbar (Stroke sizes + Color palette)
-        var styleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var styleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Spacing = 4 };
         double[] widths = [2.0, 3.5, 6.0];
         double[] dotSizes = [6, 9, 13];
         for (int i = 0; i < widths.Length; i++)
@@ -434,24 +485,22 @@ public sealed class SnipOverlayWindow : Window
                 Width = 24,
                 Height = 24,
                 CornerRadius = new CornerRadius(5),
-                Margin = new Thickness(2, 0, 2, 0),
-                Background = idx == 1 ? new SolidColorBrush(Color.FromArgb(55, 255, 255, 255)) : Brushes.Transparent,
-                Cursor = Cursors.Hand,
+                Background = idx == 1 ? new SolidColorBrush(Color.FromArgb(55, 255, 255, 255)) : new SolidColorBrush(Colors.Transparent),
                 Child = new Ellipse
                 {
                     Width = dotSizes[idx],
                     Height = dotSizes[idx],
-                    Fill = Brushes.White,
+                    Fill = new SolidColorBrush(Colors.White),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
-            dotOuter.MouseLeftButtonDown += (_, e) =>
+            dotOuter.PointerPressed += (_, e) =>
             {
                 e.Handled = true;
                 _strokeThickness = widths[idx];
                 for (int k = 0; k < _strokeDots.Count; k++)
-                    _strokeDots[k].Background = k == idx ? new SolidColorBrush(Color.FromArgb(55, 255, 255, 255)) : Brushes.Transparent;
+                    _strokeDots[k].Background = k == idx ? new SolidColorBrush(Color.FromArgb(55, 255, 255, 255)) : new SolidColorBrush(Colors.Transparent);
             };
             _strokeDots.Add(dotOuter);
             styleRow.Children.Add(dotOuter);
@@ -461,12 +510,12 @@ public sealed class SnipOverlayWindow : Window
 
         Color[] palette =
         [
-            Color.FromRgb(255, 59, 48),   // Red
-            Color.FromRgb(255, 149, 0),   // Orange
-            Color.FromRgb(255, 204, 0),   // Yellow
-            Color.FromRgb(52, 199, 89),   // Green
-            Color.FromRgb(10, 132, 255),  // Blue
-            Color.FromRgb(255, 255, 255)  // White
+            Color.FromArgb(255, 255, 59, 48),
+            Color.FromArgb(255, 255, 149, 0),
+            Color.FromArgb(255, 255, 204, 0),
+            Color.FromArgb(255, 52, 199, 89),
+            Color.FromArgb(255, 10, 132, 255),
+            Color.FromArgb(255, 255, 255, 255)
         ];
 
         for (int i = 0; i < palette.Length; i++)
@@ -478,13 +527,11 @@ public sealed class SnipOverlayWindow : Window
                 Width = 20,
                 Height = 20,
                 CornerRadius = new CornerRadius(10),
-                Margin = new Thickness(3, 0, 3, 0),
                 Background = new SolidColorBrush(col),
-                BorderBrush = Brushes.White,
-                BorderThickness = new Thickness(idx == 0 ? 2.5 : 1),
-                Cursor = Cursors.Hand
+                BorderBrush = new SolidColorBrush(Colors.White),
+                BorderThickness = new Thickness(idx == 0 ? 2.5 : 1)
             };
-            swatch.MouseLeftButtonDown += (_, e) =>
+            swatch.PointerPressed += (_, e) =>
             {
                 e.Handled = true;
                 _strokeColor = col;
@@ -497,22 +544,17 @@ public sealed class SnipOverlayWindow : Window
 
         var subBorder = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(240, 30, 32, 37)),
+            Background = new SolidColorBrush(Color.FromArgb(242, 30, 32, 37)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(75, 255, 255, 255)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(7),
             Padding = new Thickness(8, 4, 8, 4),
-            Margin = new Thickness(0, 5, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Left,
             Visibility = Visibility.Collapsed,
-            Child = styleRow,
-            Effect = new DropShadowEffect { BlurRadius = 12, ShadowDepth = 3, Opacity = 0.35 }
+            Child = styleRow
         };
 
-        var container = new StackPanel
-        {
-            Visibility = Visibility.Collapsed
-        };
+        var container = new StackPanel { Spacing = 5, Visibility = Visibility.Collapsed };
         container.Children.Add(mainBarBorder);
         container.Children.Add(subBorder);
 
@@ -521,40 +563,44 @@ public sealed class SnipOverlayWindow : Window
 
     private void AddToolBtn(StackPanel bar, AnnotationTool tool, string glyph, string tooltip, bool isTextLabel = false)
     {
-        var txt = new TextBlock
-        {
-            Text = glyph,
-            FontFamily = isTextLabel ? new FontFamily("Segoe UI Variable Display, Segoe UI") : new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-            FontSize = isTextLabel ? 14 : 14.5,
-            FontWeight = isTextLabel ? FontWeights.Bold : FontWeights.Normal,
-            Foreground = Brushes.White,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        UIElement iconEl = isTextLabel
+            ? new TextBlock
+            {
+                Text = glyph,
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                Foreground = new SolidColorBrush(Colors.White),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+            : new FontIcon
+            {
+                Glyph = glyph,
+                FontSize = 14.5,
+                Foreground = new SolidColorBrush(Colors.White)
+            };
 
         var btn = new Border
         {
             Width = 32,
             Height = 30,
             CornerRadius = new CornerRadius(5),
-            Margin = new Thickness(1, 0, 1, 0),
-            Background = Brushes.Transparent,
-            Cursor = Cursors.Hand,
-            ToolTip = tooltip,
-            Child = txt
+            Background = new SolidColorBrush(Colors.Transparent),
+            Child = iconEl
         };
+        ToolTipService.SetToolTip(btn, tooltip);
 
-        btn.MouseEnter += (_, _) =>
+        btn.PointerEntered += (_, _) =>
         {
             if (_activeTool != tool)
                 btn.Background = new SolidColorBrush(Color.FromArgb(35, 255, 255, 255));
         };
-        btn.MouseLeave += (_, _) =>
+        btn.PointerExited += (_, _) =>
         {
             if (_activeTool != tool)
-                btn.Background = Brushes.Transparent;
+                btn.Background = new SolidColorBrush(Colors.Transparent);
         };
-        btn.MouseLeftButtonDown += (_, e) =>
+        btn.PointerPressed += (_, e) =>
         {
             e.Handled = true;
             CommitActiveTextBox();
@@ -573,23 +619,18 @@ public sealed class SnipOverlayWindow : Window
             Width = 32,
             Height = 30,
             CornerRadius = new CornerRadius(5),
-            Margin = new Thickness(1, 0, 1, 0),
-            Background = Brushes.Transparent,
-            Cursor = Cursors.Hand,
-            ToolTip = tooltip,
-            Child = new TextBlock
+            Background = new SolidColorBrush(Colors.Transparent),
+            Child = new FontIcon
             {
-                Text = glyph,
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                Glyph = glyph,
                 FontSize = 14,
-                Foreground = tint.HasValue ? new SolidColorBrush(tint.Value) : Brushes.White,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                Foreground = new SolidColorBrush(tint ?? Colors.White)
             }
         };
-        btn.MouseEnter += (_, _) => btn.Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
-        btn.MouseLeave += (_, _) => btn.Background = Brushes.Transparent;
-        btn.MouseLeftButtonDown += (_, e) => { e.Handled = true; onClick(); };
+        ToolTipService.SetToolTip(btn, tooltip);
+        btn.PointerEntered += (_, _) => btn.Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
+        btn.PointerExited += (_, _) => btn.Background = new SolidColorBrush(Colors.Transparent);
+        btn.PointerPressed += (_, e) => { e.Handled = true; onClick(); };
         bar.Children.Add(btn);
     }
 
@@ -598,7 +639,7 @@ public sealed class SnipOverlayWindow : Window
         Width = 1,
         Height = 18,
         Background = new SolidColorBrush(Color.FromArgb(65, 255, 255, 255)),
-        Margin = new Thickness(5, 0, 5, 0),
+        Margin = new Thickness(4, 0, 4, 0),
         VerticalAlignment = VerticalAlignment.Center
     };
 
@@ -608,7 +649,7 @@ public sealed class SnipOverlayWindow : Window
         {
             b.Background = t == _activeTool
                 ? new SolidColorBrush(Color.FromArgb(95, 18, 140, 255))
-                : Brushes.Transparent;
+                : new SolidColorBrush(Colors.Transparent);
         }
         _styleSubBar.Visibility = (_activeTool != AnnotationTool.None && _activeTool != AnnotationTool.Mosaic)
             ? Visibility.Visible
@@ -617,7 +658,7 @@ public sealed class SnipOverlayWindow : Window
 
     #endregion
 
-    #region Mouse & Selection Logic
+    #region Pointer & Selection Logic
 
     private int HitTestHandle(Point posDip)
     {
@@ -634,35 +675,31 @@ public sealed class SnipOverlayWindow : Window
         return -1;
     }
 
-    private void OnOverlayMouseDown(object sender, MouseButtonEventArgs e)
+    private void OnOverlayPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (e.ChangedButton == MouseButton.Right)
+        var pt = e.GetCurrentPoint(_uiOverlayCanvas);
+        if (pt.Properties.IsRightButtonPressed)
         {
             if (_hasSelection)
-            {
-                // Right-click resets current selection back to window/region picker
                 ResetSelection();
-            }
             else
-            {
                 CancelSnip();
-            }
             return;
         }
 
-        if (e.ChangedButton != MouseButton.Left)
+        if (!pt.Properties.IsLeftButtonPressed)
             return;
 
-        Point pos = e.GetPosition(_uiOverlayCanvas);
+        Point pos = pt.Position;
         CommitActiveTextBox();
 
         if (!_hasSelection)
         {
-            _mouseDownDip = pos;
+            _pointerDownDip = pos;
             if (!_windowSnapOnly)
             {
                 _isDraggingNew = true;
-                CaptureMouse();
+                _rootGrid.CapturePointer(e.Pointer);
             }
             else if (_hoveredWindowDip.HasValue)
             {
@@ -674,10 +711,9 @@ public sealed class SnipOverlayWindow : Window
             return;
         }
 
-        // When an annotation tool is active and click is inside selection
         if (_activeTool != AnnotationTool.None && _selectionDip.Contains(pos))
         {
-            StartAnnotationAt(pos);
+            StartAnnotationAt(pos, e.Pointer);
             return;
         }
 
@@ -685,26 +721,27 @@ public sealed class SnipOverlayWindow : Window
         if (handle >= 0)
         {
             _activeResizeHandle = handle;
-            _mouseDownDip = pos;
+            _pointerDownDip = pos;
             _selectionAtDragStartDip = _selectionDip;
             _toolbarContainer.Visibility = Visibility.Collapsed;
-            CaptureMouse();
+            _rootGrid.CapturePointer(e.Pointer);
             return;
         }
 
         if (_selectionDip.Contains(pos) && _activeTool == AnnotationTool.None)
         {
             _isMovingSelection = true;
-            _mouseDownDip = pos;
+            _pointerDownDip = pos;
             _selectionAtDragStartDip = _selectionDip;
             _toolbarContainer.Visibility = Visibility.Collapsed;
-            CaptureMouse();
+            _rootGrid.CapturePointer(e.Pointer);
         }
     }
 
-    private void OnOverlayMouseMove(object sender, MouseEventArgs e)
+    private void OnOverlayPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        Point pos = e.GetPosition(_uiOverlayCanvas);
+        var pt = e.GetCurrentPoint(_uiOverlayCanvas);
+        Point pos = pt.Position;
 
         if (_isDrawingShape)
         {
@@ -714,30 +751,29 @@ public sealed class SnipOverlayWindow : Window
 
         if (_isDraggingNew)
         {
-            double dx = Math.Abs(pos.X - _mouseDownDip.X);
-            double dy = Math.Abs(pos.Y - _mouseDownDip.Y);
+            double dx = Math.Abs(pos.X - _pointerDownDip.X);
+            double dy = Math.Abs(pos.Y - _pointerDownDip.Y);
             if (dx >= 4 || dy >= 4)
             {
                 _hoveredWindowDip = null;
-                _selectionDip = new Rect(_mouseDownDip, pos);
+                _selectionDip = MakeNormalizedRect(_pointerDownDip, pos);
                 UpdateSelectionVisuals(showHandlesAndToolbar: false);
             }
-            UpdateLoupe(pos, _selectionDip.Width > 0 ? _selectionDip : (_hoveredWindowDip ?? Rect.Empty));
+            UpdateLoupe(pos, _selectionDip.Width > 0 ? _selectionDip : (_hoveredWindowDip ?? default));
             return;
         }
 
         if (_activeResizeHandle >= 0)
         {
-            _selectionDip = ComputeResizedRect(_selectionAtDragStartDip, _activeResizeHandle, pos - _mouseDownDip);
+            _selectionDip = ComputeResizedRect(_selectionAtDragStartDip, _activeResizeHandle, pos.X - _pointerDownDip.X, pos.Y - _pointerDownDip.Y);
             UpdateSelectionVisuals(showHandlesAndToolbar: false);
             return;
         }
 
         if (_isMovingSelection)
         {
-            Vector delta = pos - _mouseDownDip;
-            double nx = Math.Clamp(_selectionAtDragStartDip.X + delta.X, 0, Math.Max(0, ActualWidth - _selectionAtDragStartDip.Width));
-            double ny = Math.Clamp(_selectionAtDragStartDip.Y + delta.Y, 0, Math.Max(0, ActualHeight - _selectionAtDragStartDip.Height));
+            double nx = Math.Clamp(_selectionAtDragStartDip.X + (pos.X - _pointerDownDip.X), 0, Math.Max(0, _rootGrid.ActualWidth - _selectionAtDragStartDip.Width));
+            double ny = Math.Clamp(_selectionAtDragStartDip.Y + (pos.Y - _pointerDownDip.Y), 0, Math.Max(0, _rootGrid.ActualHeight - _selectionAtDragStartDip.Height));
             _selectionDip = new Rect(nx, ny, _selectionAtDragStartDip.Width, _selectionAtDragStartDip.Height);
             UpdateSelectionVisuals(showHandlesAndToolbar: false);
             return;
@@ -746,40 +782,26 @@ public sealed class SnipOverlayWindow : Window
         if (!_hasSelection)
         {
             UpdateHoveredWindow(pos);
-            UpdateLoupe(pos, _hoveredWindowDip ?? Rect.Empty);
-        }
-        else
-        {
-            int h = HitTestHandle(pos);
-            if (h >= 0)
-                Cursor = GetHandleCursor(h);
-            else if (_selectionDip.Contains(pos))
-                Cursor = _activeTool == AnnotationTool.None ? Cursors.SizeAll : Cursors.Cross;
-            else
-                Cursor = Cursors.Arrow;
+            UpdateLoupe(pos, _hoveredWindowDip ?? default);
         }
     }
 
-    private void OnOverlayMouseUp(object sender, MouseButtonEventArgs e)
+    private void OnOverlayPointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (e.ChangedButton != MouseButton.Left)
-            return;
-
         if (_isDrawingShape)
         {
-            FinishAnnotationDrag();
+            FinishAnnotationDrag(e.Pointer);
             return;
         }
 
         if (_isDraggingNew)
         {
             _isDraggingNew = false;
-            ReleaseMouseCapture();
+            _rootGrid.ReleasePointerCapture(e.Pointer);
 
-            Point pos = e.GetPosition(_uiOverlayCanvas);
-            if (Math.Abs(pos.X - _mouseDownDip.X) < 4 && Math.Abs(pos.Y - _mouseDownDip.Y) < 4)
+            Point pos = e.GetCurrentPoint(_uiOverlayCanvas).Position;
+            if (Math.Abs(pos.X - _pointerDownDip.X) < 4 && Math.Abs(pos.Y - _pointerDownDip.Y) < 4)
             {
-                // Single click without drag -> Snap to hovered Win32 window
                 if (_hoveredWindowDip.HasValue && _hoveredWindowDip.Value.Width >= 10)
                 {
                     _selectionDip = _hoveredWindowDip.Value;
@@ -803,18 +825,21 @@ public sealed class SnipOverlayWindow : Window
         {
             _activeResizeHandle = -1;
             _isMovingSelection = false;
-            ReleaseMouseCapture();
+            _rootGrid.ReleasePointerCapture(e.Pointer);
             UpdateSelectionVisuals(showHandlesAndToolbar: true);
         }
     }
 
-    private void OnOverlayDoubleClick(object sender, MouseButtonEventArgs e)
+    private void OnOverlayDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
         if (_hasSelection && _activeTool == AnnotationTool.None && _selectionDip.Contains(e.GetPosition(_uiOverlayCanvas)))
         {
             FinishWithCopy();
         }
     }
+
+    private static Rect MakeNormalizedRect(Point a, Point b) =>
+        new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(b.X - a.X), Math.Abs(b.Y - a.Y));
 
     private void UpdateHoveredWindow(Point posDip)
     {
@@ -835,10 +860,17 @@ public sealed class SnipOverlayWindow : Window
         if (hit.HasValue)
         {
             Rect dip = PxRectToDip(hit.Value.BoundsPx);
-            dip.Intersect(new Rect(0, 0, ActualWidth, ActualHeight));
+            double maxW = _rootGrid.ActualWidth;
+            double maxH = _rootGrid.ActualHeight;
+            double x1 = Math.Clamp(dip.Left, 0, maxW);
+            double y1 = Math.Clamp(dip.Top, 0, maxH);
+            double x2 = Math.Clamp(dip.Right, x1, maxW);
+            double y2 = Math.Clamp(dip.Bottom, y1, maxH);
+            dip = new Rect(x1, y1, x2 - x1, y2 - y1);
+
             _hoveredWindowDip = dip;
             _hoveredWindowTitle = hit.Value.Title;
-            _holeGeo.Rect = dip;
+            UpdateDimBands(dip);
 
             _selectionBorder.Visibility = Visibility.Visible;
             _selectionBorder.Width = dip.Width;
@@ -858,7 +890,7 @@ public sealed class SnipOverlayWindow : Window
         else
         {
             _hoveredWindowDip = null;
-            _holeGeo.Rect = new Rect(0, 0, 0, 0);
+            UpdateDimBands(new Rect(0, 0, 0, 0));
             _selectionBorder.Visibility = Visibility.Collapsed;
             _sizeBadge.Visibility = Visibility.Collapsed;
         }
@@ -866,8 +898,8 @@ public sealed class SnipOverlayWindow : Window
 
     private void UpdateLoupe(Point posDip, Rect activeRectDip)
     {
-        int bx = Math.Clamp((int)Math.Round(posDip.X * ScaleX), 0, _screenBmp.PixelWidth - 1);
-        int by = Math.Clamp((int)Math.Round(posDip.Y * ScaleY), 0, _screenBmp.PixelHeight - 1);
+        int bx = Math.Clamp((int)Math.Round(posDip.X * ScaleX), 0, _bmpWidth - 1);
+        int by = Math.Clamp((int)Math.Round(posDip.Y * ScaleY), 0, _bmpHeight - 1);
 
         int idx = by * _stride + bx * 4;
         byte b = _rawPixelsBgra[idx];
@@ -875,7 +907,7 @@ public sealed class SnipOverlayWindow : Window
         byte r = _rawPixelsBgra[idx + 2];
         _currentHexColor = $"#{r:X2}{g:X2}{b:X2}";
 
-        _loupeColorSwatch.Background = new SolidColorBrush(Color.FromRgb(r, g, b));
+        _loupeColorSwatch.Background = new SolidColorBrush(Color.FromArgb(255, r, g, b));
         _loupeHexText.Text = _currentHexColor;
 
         if (activeRectDip.Width > 0)
@@ -888,27 +920,32 @@ public sealed class SnipOverlayWindow : Window
             _loupeCoordText.Text = $"({bx}, {by})";
         }
 
-        // Crop 31x23 region around cursor for crisp zoomed loupe
-        int cropW = 31, cropH = 23;
-        int cx = Math.Clamp(bx - cropW / 2, 0, Math.Max(0, _screenBmp.PixelWidth - cropW));
-        int cy = Math.Clamp(by - cropH / 2, 0, Math.Max(0, _screenBmp.PixelHeight - cropH));
-        if (cx + cropW <= _screenBmp.PixelWidth && cy + cropH <= _screenBmp.PixelHeight)
+        const int cw = 31, ch = 23;
+        int cx = Math.Clamp(bx - cw / 2, 0, Math.Max(0, _bmpWidth - cw));
+        int cy = Math.Clamp(by - ch / 2, 0, Math.Max(0, _bmpHeight - ch));
+        byte[] patch = new byte[cw * ch * 4];
+        for (int row = 0; row < ch; row++)
         {
-            _loupeImage.Source = new CroppedBitmap(_screenBmp, new Int32Rect(cx, cy, cropW, cropH));
+            Buffer.BlockCopy(_rawPixelsBgra, (cy + row) * _stride + cx * 4, patch, row * cw * 4, cw * 4);
         }
+        using (var s = _loupeWb.PixelBuffer.AsStream())
+        {
+            s.Write(patch, 0, patch.Length);
+        }
+        _loupeWb.Invalidate();
 
         _loupeCard.Visibility = Visibility.Visible;
         double lx = posDip.X + 20;
         double ly = posDip.Y + 22;
-        if (lx + 145 > ActualWidth) lx = posDip.X - 148;
-        if (ly + 175 > ActualHeight) ly = posDip.Y - 178;
+        if (lx + 145 > _rootGrid.ActualWidth) lx = posDip.X - 148;
+        if (ly + 175 > _rootGrid.ActualHeight) ly = posDip.Y - 178;
         Canvas.SetLeft(_loupeCard, Math.Max(4, lx));
         Canvas.SetTop(_loupeCard, Math.Max(4, ly));
     }
 
     private void UpdateSelectionVisuals(bool showHandlesAndToolbar)
     {
-        _holeGeo.Rect = _selectionDip;
+        UpdateDimBands(_selectionDip);
 
         _selectionBorder.Visibility = Visibility.Visible;
         _selectionBorder.Width = _selectionDip.Width;
@@ -945,12 +982,12 @@ public sealed class SnipOverlayWindow : Window
         {
             _toolbarContainer.Visibility = Visibility.Visible;
             _toolbarContainer.UpdateLayout();
-            double tbW = Math.Max(410, _toolbarContainer.ActualWidth);
+            double tbW = Math.Max(415, _toolbarContainer.ActualWidth);
             double tbH = Math.Max(44, _toolbarContainer.ActualHeight);
 
-            double tx = Math.Clamp(_selectionDip.Right - tbW, 8, Math.Max(8, ActualWidth - tbW - 8));
+            double tx = Math.Clamp(_selectionDip.Right - tbW, 8, Math.Max(8, _rootGrid.ActualWidth - tbW - 8));
             double ty = _selectionDip.Bottom + 8;
-            if (ty + tbH + 40 > ActualHeight)
+            if (ty + tbH + 40 > _rootGrid.ActualHeight)
             {
                 ty = _selectionDip.Top >= tbH + 12 ? _selectionDip.Top - tbH - 8 : Math.Max(8, _selectionDip.Bottom - tbH - 8);
             }
@@ -963,19 +1000,21 @@ public sealed class SnipOverlayWindow : Window
         }
     }
 
-    private Rect ComputeResizedRect(Rect orig, int handle, Vector d)
+    private Rect ComputeResizedRect(Rect orig, int handle, double dx, double dy)
     {
         double l = orig.Left, t = orig.Top, r = orig.Right, b = orig.Bottom;
-        if (handle is 0 or 3 or 5) l += d.X;
-        if (handle is 2 or 4 or 7) r += d.X;
-        if (handle is 0 or 1 or 2) t += d.Y;
-        if (handle is 5 or 6 or 7) b += d.Y;
+        if (handle is 0 or 3 or 5) l += dx;
+        if (handle is 2 or 4 or 7) r += dx;
+        if (handle is 0 or 1 or 2) t += dy;
+        if (handle is 5 or 6 or 7) b += dy;
 
-        double x1 = Math.Clamp(Math.Min(l, r), 0, ActualWidth - 8);
-        double y1 = Math.Clamp(Math.Min(t, b), 0, ActualHeight - 8);
-        double x2 = Math.Clamp(Math.Max(l, r), x1 + 8, ActualWidth);
-        double y2 = Math.Clamp(Math.Max(t, b), y1 + 8, ActualHeight);
-        return new Rect(new Point(x1, y1), new Point(x2, y2));
+        double maxW = _rootGrid.ActualWidth;
+        double maxH = _rootGrid.ActualHeight;
+        double x1 = Math.Clamp(Math.Min(l, r), 0, maxW - 8);
+        double y1 = Math.Clamp(Math.Min(t, b), 0, maxH - 8);
+        double x2 = Math.Clamp(Math.Max(l, r), x1 + 8, maxW);
+        double y2 = Math.Clamp(Math.Max(t, b), y1 + 8, maxH);
+        return new Rect(x1, y1, x2 - x1, y2 - y1);
     }
 
     private void ResetSelection()
@@ -989,23 +1028,32 @@ public sealed class SnipOverlayWindow : Window
         RefreshToolHighlight();
         _toolbarContainer.Visibility = Visibility.Collapsed;
         foreach (var h in _handleRects) h.Visibility = Visibility.Collapsed;
-        Cursor = Cursors.Cross;
+        UpdateDimBands(new Rect(0, 0, 0, 0));
+        _selectionBorder.Visibility = Visibility.Collapsed;
+        _sizeBadge.Visibility = Visibility.Collapsed;
     }
 
     #endregion
 
-    #region Annotations (Rect, Ellipse, Arrow, Pen, StepBadge, Text, Mosaic)
+    #region Live WinUI 3 Annotations + Native Physical-Pixel GDI+ Export
 
-    private void StartAnnotationAt(Point pos)
+    private void StartAnnotationAt(Point pos, Pointer pointer)
     {
         var brush = new SolidColorBrush(_strokeColor);
-        brush.Freeze();
 
         if (_activeTool == AnnotationTool.StepBadge)
         {
-            var badge = CreateStepBadgeElement(_stepCounter++, pos, brush);
+            int num = _stepCounter++;
+            var badge = CreateStepBadgeElement(num, pos, brush);
             _annotationCanvas.Children.Add(badge);
-            _undoStack.Push(badge);
+            _undoStack.Push(new AnnotationRecord
+            {
+                Tool = AnnotationTool.StepBadge,
+                VisualElement = badge,
+                Color = _strokeColor,
+                StartDip = pos,
+                StepNumber = num
+            });
             return;
         }
 
@@ -1016,46 +1064,54 @@ public sealed class SnipOverlayWindow : Window
         }
 
         _isDrawingShape = true;
-        _drawStartDip = pos;
-        CaptureMouse();
+        _rootGrid.CapturePointer(pointer);
 
         switch (_activeTool)
         {
             case AnnotationTool.Rectangle:
-                var rect = new Rectangle
-                {
-                    Stroke = brush,
-                    StrokeThickness = _strokeThickness,
-                    RadiusX = 2,
-                    RadiusY = 2
-                };
+                var rect = new XamlRectangle { Stroke = brush, StrokeThickness = _strokeThickness, RadiusX = 2, RadiusY = 2 };
                 Canvas.SetLeft(rect, pos.X);
                 Canvas.SetTop(rect, pos.Y);
-                _currentPreviewElement = rect;
                 _annotationCanvas.Children.Add(rect);
+                _activeRecord = new AnnotationRecord
+                {
+                    Tool = AnnotationTool.Rectangle,
+                    VisualElement = rect,
+                    Color = _strokeColor,
+                    ThicknessDip = _strokeThickness,
+                    StartDip = pos,
+                    BoundsDip = new Rect(pos.X, pos.Y, 0, 0)
+                };
                 break;
 
             case AnnotationTool.Ellipse:
-                var el = new Ellipse
-                {
-                    Stroke = brush,
-                    StrokeThickness = _strokeThickness
-                };
+                var el = new Ellipse { Stroke = brush, StrokeThickness = _strokeThickness };
                 Canvas.SetLeft(el, pos.X);
                 Canvas.SetTop(el, pos.Y);
-                _currentPreviewElement = el;
                 _annotationCanvas.Children.Add(el);
+                _activeRecord = new AnnotationRecord
+                {
+                    Tool = AnnotationTool.Ellipse,
+                    VisualElement = el,
+                    Color = _strokeColor,
+                    ThicknessDip = _strokeThickness,
+                    StartDip = pos,
+                    BoundsDip = new Rect(pos.X, pos.Y, 0, 0)
+                };
                 break;
 
             case AnnotationTool.Arrow:
-                var arrowPath = new Path
-                {
-                    Fill = brush,
-                    Stroke = brush,
-                    StrokeThickness = 1
-                };
-                _currentPreviewElement = arrowPath;
+                var arrowPath = new XamlPath { Fill = brush, Stroke = brush, StrokeThickness = 1 };
                 _annotationCanvas.Children.Add(arrowPath);
+                _activeRecord = new AnnotationRecord
+                {
+                    Tool = AnnotationTool.Arrow,
+                    VisualElement = arrowPath,
+                    Color = _strokeColor,
+                    ThicknessDip = _strokeThickness,
+                    StartDip = pos,
+                    EndDip = pos
+                };
                 break;
 
             case AnnotationTool.Pen:
@@ -1068,117 +1124,157 @@ public sealed class SnipOverlayWindow : Window
                     StrokeLineJoin = PenLineJoin.Round
                 };
                 _currentPenLine.Points.Add(pos);
-                _currentPreviewElement = _currentPenLine;
                 _annotationCanvas.Children.Add(_currentPenLine);
+                _activeRecord = new AnnotationRecord
+                {
+                    Tool = AnnotationTool.Pen,
+                    VisualElement = _currentPenLine,
+                    Color = _strokeColor,
+                    ThicknessDip = _strokeThickness,
+                    StartDip = pos
+                };
+                _activeRecord.PenPointsDip.Add(pos);
                 break;
 
             case AnnotationTool.Mosaic:
-                var mosaicImg = new Image { Stretch = Stretch.Fill };
-                RenderOptions.SetBitmapScalingMode(mosaicImg, BitmapScalingMode.NearestNeighbor);
-                _currentPreviewElement = mosaicImg;
-                _annotationCanvas.Children.Add(mosaicImg);
+                var mImg = new XamlImage { Stretch = Stretch.Fill };
+                _annotationCanvas.Children.Add(mImg);
+                _activeRecord = new AnnotationRecord
+                {
+                    Tool = AnnotationTool.Mosaic,
+                    VisualElement = mImg,
+                    Color = _strokeColor,
+                    StartDip = pos,
+                    BoundsDip = new Rect(pos.X, pos.Y, 0, 0)
+                };
                 break;
         }
     }
 
     private void UpdateAnnotationDrag(Point rawPos)
     {
+        if (_activeRecord is null) return;
+
         Point pos = new(
             Math.Clamp(rawPos.X, _selectionDip.Left, _selectionDip.Right),
             Math.Clamp(rawPos.Y, _selectionDip.Top, _selectionDip.Bottom));
 
-        Rect box = new(_drawStartDip, pos);
+        Rect box = MakeNormalizedRect(_activeRecord.StartDip, pos);
 
-        switch (_activeTool)
+        switch (_activeRecord.Tool)
         {
-            case AnnotationTool.Rectangle when _currentPreviewElement is Rectangle r:
+            case AnnotationTool.Rectangle when _activeRecord.VisualElement is XamlRectangle r:
                 Canvas.SetLeft(r, box.X);
                 Canvas.SetTop(r, box.Y);
                 r.Width = box.Width;
                 r.Height = box.Height;
+                _activeRecord.BoundsDip = box;
                 break;
 
-            case AnnotationTool.Ellipse when _currentPreviewElement is Ellipse el:
+            case AnnotationTool.Ellipse when _activeRecord.VisualElement is Ellipse el:
                 Canvas.SetLeft(el, box.X);
                 Canvas.SetTop(el, box.Y);
                 el.Width = box.Width;
                 el.Height = box.Height;
+                _activeRecord.BoundsDip = box;
                 break;
 
-            case AnnotationTool.Arrow when _currentPreviewElement is Path ap:
-                ap.Data = BuildArrowGeometry(_drawStartDip, pos, _strokeThickness);
+            case AnnotationTool.Arrow when _activeRecord.VisualElement is XamlPath ap:
+                ap.Data = BuildArrowXamlGeometry(_activeRecord.StartDip, pos, _strokeThickness);
+                _activeRecord.EndDip = pos;
                 break;
 
             case AnnotationTool.Pen when _currentPenLine is not null:
                 _currentPenLine.Points.Add(pos);
+                _activeRecord.PenPointsDip.Add(pos);
                 break;
 
-            case AnnotationTool.Mosaic when _currentPreviewElement is Image mImg && box.Width >= 4 && box.Height >= 4:
+            case AnnotationTool.Mosaic when _activeRecord.VisualElement is XamlImage mImg && box.Width >= 6 && box.Height >= 6:
                 Canvas.SetLeft(mImg, box.X);
                 Canvas.SetTop(mImg, box.Y);
                 mImg.Width = box.Width;
                 mImg.Height = box.Height;
-                mImg.Source = CreateMosaicBitmap(box);
+                _activeRecord.BoundsDip = box;
+                mImg.Source = BuildMosaicPreviewWb(box);
                 break;
         }
     }
 
-    private void FinishAnnotationDrag()
+    private void FinishAnnotationDrag(Pointer pointer)
     {
         _isDrawingShape = false;
-        ReleaseMouseCapture();
+        _rootGrid.ReleasePointerCapture(pointer);
 
-        if (_currentPreviewElement is not null)
+        if (_activeRecord is not null)
         {
-            _undoStack.Push(_currentPreviewElement);
-            _currentPreviewElement = null;
+            _undoStack.Push(_activeRecord);
+            _activeRecord = null;
             _currentPenLine = null;
         }
     }
 
-    private BitmapSource CreateMosaicBitmap(Rect dipBox)
+    private WriteableBitmap BuildMosaicPreviewWb(Rect dipBox)
     {
         var px = DipRectToBmpPx(dipBox);
-        var cropped = new CroppedBitmap(_screenBmp, px);
-        // Downscale by 14x then NearestNeighbor upscale => instant crisp pixelation mosaic!
-        int smallW = Math.Max(2, px.Width / 14);
-        int smallH = Math.Max(2, px.Height / 14);
-        var tb = new TransformedBitmap(cropped, new ScaleTransform((double)smallW / px.Width, (double)smallH / px.Height));
-        tb.Freeze();
-        return tb;
+        int block = 14;
+        int gw = Math.Max(1, px.Width / block);
+        int gh = Math.Max(1, px.Height / block);
+
+        var wb = new WriteableBitmap(gw, gh);
+        byte[] small = new byte[gw * gh * 4];
+        for (int y = 0; y < gh; y++)
+        {
+            int sy = Math.Clamp(px.Y + y * block + block / 2, 0, _bmpHeight - 1);
+            for (int x = 0; x < gw; x++)
+            {
+                int sx = Math.Clamp(px.X + x * block + block / 2, 0, _bmpWidth - 1);
+                Buffer.BlockCopy(_rawPixelsBgra, sy * _stride + sx * 4, small, (y * gw + x) * 4, 4);
+            }
+        }
+        using (var s = wb.PixelBuffer.AsStream())
+        {
+            s.Write(small, 0, small.Length);
+        }
+        wb.Invalidate();
+        return wb;
     }
 
-    private static Geometry BuildArrowGeometry(Point start, Point end, double thickness)
+    private static PathGeometry BuildArrowXamlGeometry(Point start, Point end, double thickness)
     {
-        Vector dir = end - start;
-        double len = dir.Length;
-        if (len < 3)
-            return new LineGeometry(start, end);
+        double dx = end.X - start.X;
+        double dy = end.Y - start.Y;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        var geo = new PathGeometry();
+        if (len < 3) return geo;
 
-        dir.Normalize();
-        Vector perp = new(-dir.Y, dir.X);
+        double ux = dx / len, uy = dy / len;
+        double px = -uy, py = ux;
 
         double headLen = Math.Min(len * 0.65, 10 + thickness * 2.8);
         double headHalfW = 4.5 + thickness * 1.45;
         double shaftEndHalfW = thickness * 0.55;
         double shaftStartHalfW = Math.Max(1.0, thickness * 0.22);
 
-        Point neck = end - dir * headLen;
-        var fig = new PathFigure { StartPoint = start + perp * shaftStartHalfW, IsClosed = true, IsFilled = true };
-        fig.Segments.Add(new LineSegment(neck + perp * shaftEndHalfW, true));
-        fig.Segments.Add(new LineSegment(neck + perp * headHalfW, true));
-        fig.Segments.Add(new LineSegment(end, true));
-        fig.Segments.Add(new LineSegment(neck - perp * headHalfW, true));
-        fig.Segments.Add(new LineSegment(neck - perp * shaftEndHalfW, true));
-        fig.Segments.Add(new LineSegment(start - perp * shaftStartHalfW, true));
+        double nx = end.X - ux * headLen;
+        double ny = end.Y - uy * headLen;
 
-        var geo = new PathGeometry();
+        var fig = new PathFigure
+        {
+            StartPoint = new Point(start.X + px * shaftStartHalfW, start.Y + py * shaftStartHalfW),
+            IsClosed = true,
+            IsFilled = true
+        };
+        fig.Segments.Add(new LineSegment { Point = new Point(nx + px * shaftEndHalfW, ny + py * shaftEndHalfW) });
+        fig.Segments.Add(new LineSegment { Point = new Point(nx + px * headHalfW, ny + py * headHalfW) });
+        fig.Segments.Add(new LineSegment { Point = end });
+        fig.Segments.Add(new LineSegment { Point = new Point(nx - px * headHalfW, ny - py * headHalfW) });
+        fig.Segments.Add(new LineSegment { Point = new Point(nx - px * shaftEndHalfW, ny - py * shaftEndHalfW) });
+        fig.Segments.Add(new LineSegment { Point = new Point(start.X - px * shaftStartHalfW, start.Y - py * shaftStartHalfW) });
         geo.Figures.Add(fig);
-        geo.Freeze();
         return geo;
     }
 
-    private static Border CreateStepBadgeElement(int number, Point centerDip, Brush fill)
+    private static Border CreateStepBadgeElement(int number, Point centerDip, SolidColorBrush fill)
     {
         var badge = new Border
         {
@@ -1186,14 +1282,13 @@ public sealed class SnipOverlayWindow : Window
             Height = 26,
             CornerRadius = new CornerRadius(13),
             Background = fill,
-            BorderBrush = Brushes.White,
+            BorderBrush = new SolidColorBrush(Colors.White),
             BorderThickness = new Thickness(2),
-            Effect = new DropShadowEffect { BlurRadius = 6, ShadowDepth = 1, Opacity = 0.45 },
             Child = new TextBlock
             {
                 Text = number.ToString(),
-                Foreground = Brushes.White,
-                FontWeight = FontWeights.Bold,
+                Foreground = new SolidColorBrush(Colors.White),
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
                 FontSize = 13,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
@@ -1204,43 +1299,42 @@ public sealed class SnipOverlayWindow : Window
         return badge;
     }
 
-    private void CreateInlineTextBox(Point pos, Brush fg)
+    private void CreateInlineTextBox(Point pos, SolidColorBrush fg)
     {
+        double fontSz = 14 + _strokeThickness * 1.4;
         var tb = new TextBox
         {
-            MinWidth = 90,
-            FontSize = 14 + _strokeThickness * 1.4,
-            FontWeight = FontWeights.SemiBold,
+            MinWidth = 100,
+            FontSize = fontSz,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = fg,
-            CaretBrush = fg,
-            Background = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(180, 0, 183, 255)),
+            Background = new SolidColorBrush(Color.FromArgb(140, 20, 22, 26)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(200, 0, 183, 255)),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(4, 2, 4, 2),
-            AcceptsReturn = false
+            Padding = new Thickness(6, 3, 6, 3)
         };
         Canvas.SetLeft(tb, pos.X);
-        Canvas.SetTop(tb, pos.Y - 10);
+        Canvas.SetTop(tb, pos.Y - 12);
         _annotationCanvas.IsHitTestVisible = true;
         _annotationCanvas.Children.Add(tb);
         _activeTextBox = tb;
-        tb.Focus();
+        tb.Focus(FocusState.Programmatic);
 
         tb.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter)
+            if (e.Key == VirtualKey.Enter)
             {
                 e.Handled = true;
                 CommitActiveTextBox();
-                Focus();
+                _rootGrid.Focus(FocusState.Programmatic);
             }
-            else if (e.Key == Key.Escape)
+            else if (e.Key == VirtualKey.Escape)
             {
                 e.Handled = true;
                 _annotationCanvas.Children.Remove(tb);
                 _activeTextBox = null;
                 _annotationCanvas.IsHitTestVisible = false;
-                Focus();
+                _rootGrid.Focus(FocusState.Programmatic);
             }
         };
     }
@@ -1265,165 +1359,294 @@ public sealed class SnipOverlayWindow : Window
         {
             Text = text,
             FontSize = tb.FontSize,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = tb.Foreground,
-            Effect = new DropShadowEffect { BlurRadius = 4, ShadowDepth = 1, Opacity = 0.65, Color = Colors.Black }
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = tb.Foreground
         };
-        Canvas.SetLeft(block, x + 4);
-        Canvas.SetTop(block, y + 2);
+        Point textPt = new(x + 4, y + 3);
+        Canvas.SetLeft(block, textPt.X);
+        Canvas.SetTop(block, textPt.Y);
         _annotationCanvas.Children.Add(block);
-        _undoStack.Push(block);
+
+        _undoStack.Push(new AnnotationRecord
+        {
+            Tool = AnnotationTool.Text,
+            VisualElement = block,
+            Color = _strokeColor,
+            StartDip = textPt,
+            TextContent = text,
+            FontSizeDip = tb.FontSize
+        });
     }
 
     private void UndoLastAnnotation()
     {
         CommitActiveTextBox();
-        if (_undoStack.TryPop(out var el))
+        if (_undoStack.TryPop(out var rec))
         {
-            _annotationCanvas.Children.Remove(el);
-            if (_stepCounter > 1 && el is Border { Width: 26, Height: 26 })
+            _annotationCanvas.Children.Remove(rec.VisualElement);
+            if (rec.Tool == AnnotationTool.StepBadge && _stepCounter > 1)
                 _stepCounter--;
         }
     }
 
-    #endregion
-
-    #region Export (Copy / Save / Pin) & Keyboard Shortcuts
-
-    private BitmapSource RenderCroppedResultBitmap()
+    private Bitmap RenderFinalCroppedBitmap()
     {
         CommitActiveTextBox();
         var cropPx = DipRectToBmpPx(_selectionDip);
+        var outBmp = new Bitmap(cropPx.Width, cropPx.Height, PixelFormat.Format32bppArgb);
 
-        // Fast path when no annotations exist: pure lossless pixel crop!
-        if (_annotationCanvas.Children.Count == 0)
+        double sx = ScaleX;
+        double sy = ScaleY;
+
+        using var g = Graphics.FromImage(outBmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+        g.DrawImage(
+            _screenGdiBmp,
+            new System.Drawing.Rectangle(0, 0, cropPx.Width, cropPx.Height),
+            new System.Drawing.Rectangle(cropPx.X, cropPx.Y, cropPx.Width, cropPx.Height),
+            GraphicsUnit.Pixel);
+
+        // Replay annotations in chronological order at native physical pixel resolution
+        var ordered = _undoStack.Reverse().ToArray();
+        foreach (var rec in ordered)
         {
-            var pure = new CroppedBitmap(_screenBmp, cropPx);
-            pure.Freeze();
-            return pure;
-        }
+            var gdiCol = System.Drawing.Color.FromArgb(rec.Color.A, rec.Color.R, rec.Color.G, rec.Color.B);
+            float penW = (float)(rec.ThicknessDip * sx);
 
-        double dpiX = 96.0 * ScaleX;
-        double dpiY = 96.0 * ScaleY;
-
-        var dv = new DrawingVisual();
-        using (var dc = dv.RenderOpen())
-        {
-            var baseCrop = new CroppedBitmap(_screenBmp, cropPx);
-            dc.DrawImage(baseCrop, new Rect(0, 0, _selectionDip.Width, _selectionDip.Height));
-
-            var vb = new VisualBrush(_annotationCanvas)
+            switch (rec.Tool)
             {
-                Viewbox = _selectionDip,
-                ViewboxUnits = BrushMappingMode.Absolute,
-                Stretch = Stretch.Fill
-            };
-            dc.DrawRectangle(vb, null, new Rect(0, 0, _selectionDip.Width, _selectionDip.Height));
+                case AnnotationTool.Mosaic:
+                    RenderMosaicGdi(outBmp, g, rec.BoundsDip, cropPx, sx, sy);
+                    break;
+
+                case AnnotationTool.Rectangle:
+                {
+                    using var pen = new Pen(gdiCol, penW);
+                    float rx = (float)((rec.BoundsDip.X - _selectionDip.X) * sx);
+                    float ry = (float)((rec.BoundsDip.Y - _selectionDip.Y) * sy);
+                    float rw = (float)(rec.BoundsDip.Width * sx);
+                    float rh = (float)(rec.BoundsDip.Height * sy);
+                    if (rw > 1 && rh > 1) g.DrawRectangle(pen, rx, ry, rw, rh);
+                    break;
+                }
+
+                case AnnotationTool.Ellipse:
+                {
+                    using var pen = new Pen(gdiCol, penW);
+                    float rx = (float)((rec.BoundsDip.X - _selectionDip.X) * sx);
+                    float ry = (float)((rec.BoundsDip.Y - _selectionDip.Y) * sy);
+                    float rw = (float)(rec.BoundsDip.Width * sx);
+                    float rh = (float)(rec.BoundsDip.Height * sy);
+                    if (rw > 1 && rh > 1) g.DrawEllipse(pen, rx, ry, rw, rh);
+                    break;
+                }
+
+                case AnnotationTool.Arrow:
+                {
+                    PointF p1 = new((float)((rec.StartDip.X - _selectionDip.X) * sx), (float)((rec.StartDip.Y - _selectionDip.Y) * sy));
+                    PointF p2 = new((float)((rec.EndDip.X - _selectionDip.X) * sx), (float)((rec.EndDip.Y - _selectionDip.Y) * sy));
+                    DrawArrowGdi(g, gdiCol, p1, p2, penW);
+                    break;
+                }
+
+                case AnnotationTool.Pen when rec.PenPointsDip.Count >= 2:
+                {
+                    using var pen = new Pen(gdiCol, penW)
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round,
+                        LineJoin = System.Drawing.Drawing2D.LineJoin.Round
+                    };
+                    var pts = rec.PenPointsDip
+                        .Select(p => new PointF((float)((p.X - _selectionDip.X) * sx), (float)((p.Y - _selectionDip.Y) * sy)))
+                        .ToArray();
+                    g.DrawLines(pen, pts);
+                    break;
+                }
+
+                case AnnotationTool.StepBadge:
+                {
+                    float cx = (float)((rec.StartDip.X - _selectionDip.X) * sx);
+                    float cy = (float)((rec.StartDip.Y - _selectionDip.Y) * sy);
+                    float r = (float)(13 * sx);
+                    using var fill = new SolidBrush(gdiCol);
+                    using var whitePen = new Pen(System.Drawing.Color.White, (float)(2 * sx));
+                    g.FillEllipse(fill, cx - r, cy - r, r * 2, r * 2);
+                    g.DrawEllipse(whitePen, cx - r, cy - r, r * 2, r * 2);
+
+                    using var font = new Font("Segoe UI", (float)(12.5 * sx), System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    g.DrawString(rec.StepNumber.ToString(), font, Brushes.White, new RectangleF(cx - r, cy - r, r * 2, r * 2), sf);
+                    break;
+                }
+
+                case AnnotationTool.Text when !string.IsNullOrEmpty(rec.TextContent):
+                {
+                    float tx = (float)((rec.StartDip.X - _selectionDip.X) * sx);
+                    float ty = (float)((rec.StartDip.Y - _selectionDip.Y) * sy);
+                    using var font = new Font("Segoe UI", (float)(rec.FontSizeDip * sx), System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var shadowBrush = new SolidBrush(System.Drawing.Color.FromArgb(160, 0, 0, 0));
+                    using var fgBrush = new SolidBrush(gdiCol);
+                    g.DrawString(rec.TextContent, font, shadowBrush, tx + 1.5f, ty + 1.5f);
+                    g.DrawString(rec.TextContent, font, fgBrush, tx, ty);
+                    break;
+                }
+            }
         }
 
-        var rtb = new RenderTargetBitmap(cropPx.Width, cropPx.Height, dpiX, dpiY, PixelFormats.Pbgra32);
-        rtb.Render(dv);
-        rtb.Freeze();
-        return rtb;
+        return outBmp;
     }
+
+    private void RenderMosaicGdi(Bitmap outBmp, Graphics g, Rect dipBox, RectInt32 cropPx, double sx, double sy)
+    {
+        int mx = Math.Clamp((int)Math.Round((dipBox.X - _selectionDip.X) * sx), 0, outBmp.Width - 1);
+        int my = Math.Clamp((int)Math.Round((dipBox.Y - _selectionDip.Y) * sy), 0, outBmp.Height - 1);
+        int mw = Math.Clamp((int)Math.Round(dipBox.Width * sx), 1, outBmp.Width - mx);
+        int mh = Math.Clamp((int)Math.Round(dipBox.Height * sy), 1, outBmp.Height - my);
+
+        const int block = 14;
+        for (int by = 0; by < mh; by += block)
+        {
+            for (int bx = 0; bx < mw; bx += block)
+            {
+                int srcX = Math.Clamp(cropPx.X + mx + bx + block / 2, 0, _bmpWidth - 1);
+                int srcY = Math.Clamp(cropPx.Y + my + by + block / 2, 0, _bmpHeight - 1);
+                int pIdx = srcY * _stride + srcX * 4;
+                var c = System.Drawing.Color.FromArgb(255, _rawPixelsBgra[pIdx + 2], _rawPixelsBgra[pIdx + 1], _rawPixelsBgra[pIdx]);
+                using var sb = new SolidBrush(c);
+                g.FillRectangle(sb, mx + bx, my + by, Math.Min(block, mw - bx), Math.Min(block, mh - by));
+            }
+        }
+    }
+
+    private static void DrawArrowGdi(Graphics g, System.Drawing.Color col, PointF start, PointF end, float thickness)
+    {
+        float dx = end.X - start.X;
+        float dy = end.Y - start.Y;
+        float len = MathF.Sqrt(dx * dx + dy * dy);
+        if (len < 3) return;
+
+        float ux = dx / len, uy = dy / len;
+        float px = -uy, py = ux;
+
+        float headLen = MathF.Min(len * 0.65f, 10f + thickness * 2.8f);
+        float headHalfW = 4.5f + thickness * 1.45f;
+        float shaftEndHalfW = thickness * 0.55f;
+        float shaftStartHalfW = MathF.Max(1.0f, thickness * 0.22f);
+
+        float nx = end.X - ux * headLen;
+        float ny = end.Y - uy * headLen;
+
+        PointF[] poly =
+        [
+            new(start.X + px * shaftStartHalfW, start.Y + py * shaftStartHalfW),
+            new(nx + px * shaftEndHalfW, ny + py * shaftEndHalfW),
+            new(nx + px * headHalfW, ny + py * headHalfW),
+            end,
+            new(nx - px * headHalfW, ny - py * headHalfW),
+            new(nx - px * shaftEndHalfW, ny - py * shaftEndHalfW),
+            new(start.X - px * shaftStartHalfW, start.Y - py * shaftStartHalfW)
+        ];
+        using var fill = new SolidBrush(col);
+        g.FillPolygon(fill, poly);
+    }
+
+    #endregion
+
+    #region Output Actions & Keyboard Shortcuts
 
     private void FinishWithCopy()
     {
         if (!_hasSelection) return;
-        var resultBmp = RenderCroppedResultBitmap();
-        Clipboard.SetImage(resultBmp);
-        CompletionMessage = $"Đã sao chép ảnh ({resultBmp.PixelWidth}×{resultBmp.PixelHeight} px) vào Clipboard.";
-        DialogResult = true;
+        using var finalBmp = RenderFinalCroppedBitmap();
+        Win32ClipboardAndDialog.SetClipboardBitmap(finalBmp);
+        CompletionMessage = $"Đã sao chép ảnh ({finalBmp.Width}×{finalBmp.Height} px) vào Clipboard.";
+        _completedOk = true;
         Close();
     }
 
     private void FinishWithSave()
     {
         if (!_hasSelection) return;
-        var resultBmp = RenderCroppedResultBitmap();
-
-        Topmost = false;
-        var dlg = new SaveFileDialog
+        using var finalBmp = RenderFinalCroppedBitmap();
+        string? path = Win32ClipboardAndDialog.ShowSavePngDialog(_hwnd, $"LegionSnap_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        if (!string.IsNullOrEmpty(path))
         {
-            Filter = "PNG Image (*.png)|*.png",
-            FileName = $"LegionSnap_{DateTime.Now:yyyyMMdd_HHmmss}.png",
-            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
-        };
-        if (dlg.ShowDialog(this) == true)
-        {
-            using var fs = new FileStream(dlg.FileName, FileMode.Create, FileAccess.Write);
-            var enc = new PngBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(resultBmp));
-            enc.Save(fs);
-            Clipboard.SetImage(resultBmp);
-            CompletionMessage = $"Đã lưu {System.IO.Path.GetFileName(dlg.FileName)} & chép vào Clipboard.";
-            DialogResult = true;
+            finalBmp.Save(path, ImageFormat.Png);
+            Win32ClipboardAndDialog.SetClipboardBitmap(finalBmp);
+            CompletionMessage = $"Đã lưu {System.IO.Path.GetFileName(path)} & chép vào Clipboard.";
+            _completedOk = true;
             Close();
-            return;
         }
-        Topmost = true;
     }
 
     private void FinishWithPin()
     {
         if (!_hasSelection) return;
-        var resultBmp = RenderCroppedResultBitmap();
-        double screenDipLeft = Left + _selectionDip.Left;
-        double screenDipTop = Top + _selectionDip.Top;
+        var finalBmp = RenderFinalCroppedBitmap(); // Ownership transferred to PinnedImageWindow
+        var cropPx = DipRectToBmpPx(_selectionDip);
+        int screenLeftPx = _virtBoundsPx.X + cropPx.X;
+        int screenTopPx = _virtBoundsPx.Y + cropPx.Y;
 
-        var pinWin = new PinnedImageWindow(resultBmp, screenDipLeft, screenDipTop, _selectionDip.Width, _selectionDip.Height);
-        pinWin.Show();
+        var pinWin = new PinnedImageWindow(finalBmp, screenLeftPx, screenTopPx);
+        pinWin.Activate();
 
         CompletionMessage = "Đã ghim ảnh nổi lên màn hình (lăn chuột thu phóng, chuột phải để lưu/đóng).";
-        DialogResult = true;
+        _completedOk = true;
         Close();
     }
 
     private void CancelSnip()
     {
-        DialogResult = false;
+        _completedOk = false;
         Close();
     }
 
-    private void OnOverlayKeyDown(object sender, KeyEventArgs e)
+    private void OnOverlayKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_activeTextBox is not null)
             return;
 
-        if (e.Key == Key.Escape)
+        bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+        if (e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
             CancelSnip();
         }
-        else if (e.Key == Key.Enter && _hasSelection)
+        else if (e.Key == VirtualKey.Enter && _hasSelection)
         {
             e.Handled = true;
             FinishWithCopy();
         }
-        else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.None && !_hasSelection)
+        else if (e.Key == VirtualKey.C && !ctrl && !_hasSelection)
         {
             e.Handled = true;
-            Clipboard.SetText(_currentHexColor);
+            Win32ClipboardAndDialog.SetClipboardText(_currentHexColor);
             CompletionMessage = $"Đã sao chép mã màu {_currentHexColor} vào Clipboard.";
-            DialogResult = true;
+            _completedOk = true;
             Close();
         }
-        else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control && _hasSelection)
+        else if (e.Key == VirtualKey.C && ctrl && _hasSelection)
         {
             e.Handled = true;
             FinishWithCopy();
         }
-        else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && _hasSelection)
+        else if (e.Key == VirtualKey.Z && ctrl && _hasSelection)
         {
             e.Handled = true;
             UndoLastAnnotation();
         }
-        else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control && _hasSelection)
+        else if (e.Key == VirtualKey.S && ctrl && _hasSelection)
         {
             e.Handled = true;
             FinishWithSave();
         }
-        else if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control && _hasSelection)
+        else if (e.Key == VirtualKey.P && ctrl && _hasSelection)
         {
             e.Handled = true;
             FinishWithPin();

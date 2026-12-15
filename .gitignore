@@ -3,5 +3,6 @@ bin/
 obj/
 /publish
 /dist
+LegionCtl.Launcher/payload.zip
 *.user
 

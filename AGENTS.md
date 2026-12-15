@@ -4,11 +4,14 @@
 - **Device**: Lenovo Legion 5 15ACH6H (`82JU`), BIOS `GKCN65WW` (AMD Ryzen 5 5600H + NVIDIA GeForce RTX 3060 Laptop GPU)
 - **OS**: Windows 11 25H2 (Build 26200)
 
-## Build & Verification Commands
-- **Build**: `dotnet build LegionCtl.csproj -c Release`
-- **Publish single-file executable**: `dotnet publish LegionCtl.csproj -c Release -r win-x64 -o dist`
-- **CLI status check**: `.\dist\legionctl.exe status`
-- **GUI preview without UAC prompt**: `.\dist\legionctl.exe --no-elevate --allow-multi`
+## Architecture & Build
+- `LegionCtl.Core`: Shared hardware services (`WmiService`, `EnergyDriver`, `GpuService`, `FanControlService`, `PrivacyService`, `StartupService`).
+- `LegionCtl.Cli`: Pure lightweight console CLI (`legionctl.exe`).
+- `LegionCtl.csproj`: Native **WinUI 3 (`Microsoft.WindowsAppSDK 1.8`)** GUI host (`legionctl-winui.exe`).
+- `LegionCtl.Launcher`: Self-caching single-file launcher (`legionctl-gui.exe`) extracting the WinUI 3 payload to `%LOCALAPPDATA%\legionctl\winui3-runtime\` so single-file launch & Task Scheduler Auto-Start work seamlessly without WinUI 3 SxS/MRT `.pri` issues.
+- **Full Release Build**: `powershell -ExecutionPolicy Bypass -File .\build-release.ps1`
+- **CLI status check**: `.\dist\cli\legionctl.exe status`
+- **GUI preview without UAC prompt**: `.\dist\gui\legionctl-gui.exe --no-elevate --allow-multi`
 
 ## Hardware Implementation Notes
 - **WMI (`root\WMI`)**: `LENOVO_GAMEZONE_DATA` (`GetSmartFanMode` / `SetSmartFanMode`) and `LENOVO_FAN_METHOD` (`Fan_GetCurrentFanSpeed`, `Fan_GetCurrentSensorTemperature`, `Fan_Set_FullSpeed`) require Administrator privileges (`0x80041003` Access Denied when non-elevated).

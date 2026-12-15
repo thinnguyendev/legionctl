@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using LegionCtl.Hardware;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using WinRT;
 
 namespace LegionCtl;
 
@@ -18,15 +21,13 @@ public static class Program
     [DllImport("user32.dll")]
     private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
-    public static readonly uint WmShowExistingInstance = RegisterWindowMessageW("LegionCtl_ShowExistingInstance_Msg");
+    public static readonly uint WmShowExistingInstance = RegisterWindowMessageW("LegionCtl_WinUI3_ShowInstance_Msg");
     public static bool StartMinimized { get; private set; }
-    public static bool IsBootLaunch { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
     {
         StartMinimized = args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
-        IsBootLaunch = StartMinimized || args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
 
         bool skipElevate = args.Any(a =>
             a.Equals("--no-elevate", StringComparison.OrdinalIgnoreCase) ||
@@ -40,12 +41,11 @@ public static class Program
         }
 
         bool allowMulti = args.Any(a => a.Equals("--allow-multi", StringComparison.OrdinalIgnoreCase));
-        using var mutex = new Mutex(true, @"Local\LegionCtl_Fluent2_SingleInstance", out bool createdNew);
+        using var mutex = new Mutex(true, @"Local\LegionCtl_WinUI3_SingleInstance", out bool createdNew);
         if (!createdNew && !allowMulti)
         {
             try
             {
-                // Broadcast message so even if existing instance is hidden in System Tray, it restores cleanly
                 PostMessageW(new IntPtr(0xFFFF), WmShowExistingInstance, IntPtr.Zero, IntPtr.Zero);
 
                 var currentId = Environment.ProcessId;
@@ -63,8 +63,14 @@ public static class Program
             return 0;
         }
 
-        var app = new App();
-        app.InitializeComponent();
-        return app.Run();
+        ComWrappersSupport.InitializeComWrappers();
+        Application.Start(p =>
+        {
+            var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
+            SynchronizationContext.SetSynchronizationContext(context);
+            _ = new App();
+        });
+
+        return 0;
     }
 }

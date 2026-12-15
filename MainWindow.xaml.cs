@@ -1,24 +1,50 @@
-using System.ComponentModel;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Animation;
-using System.Windows.Shapes;
-using System.Windows.Threading;
+using System.IO;
+using System.Runtime.InteropServices;
 using LegionCtl.Hardware;
 using LegionCtl.Models;
 using LegionCtl.ScreenCapture;
-using Wpf.Ui.Appearance;
-using Wpf.Ui.Controls;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
+using Windows.Graphics;
+using WinRT.Interop;
+using Color = Windows.UI.Color;
 
 namespace LegionCtl;
 
-public partial class MainWindow : FluentWindow
+public enum ToastSeverity
 {
+    Success,
+    Informational,
+    Warning,
+    Error
+}
+
+public sealed partial class MainWindow : Window
+{
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
     private readonly AppConfig _config;
-    private readonly DispatcherTimer _telemetryTimer;
+    private readonly DispatcherQueueTimer _telemetryTimer;
+    private readonly IntPtr _hwnd;
     private bool _suppressUiEvents;
     private bool _isRefreshing;
     private PowerMode _editingCurveMode = PowerMode.Balance;
@@ -27,32 +53,52 @@ public partial class MainWindow : FluentWindow
     private CancellationTokenSource? _toastCts;
     private ScreenCaptureManager? _captureManager;
     private bool _coreAttached;
+    private bool _uiLoadedOnce;
     private bool _startupHardwareApplied;
     private bool _forceExit;
 
     private NumberBox[] _tempBoxes = [];
     private Slider[] _rpmSliders = [];
-    private System.Windows.Controls.TextBlock[] _rpmLabels = [];
+    private TextBlock[] _rpmLabels = [];
 
     public MainWindow()
     {
         _config = AppConfig.Load();
         InitializeComponent();
 
-        SystemThemeWatcher.Watch(this, WindowBackdropType.Mica, true);
+        _hwnd = WindowNative.GetWindowHandle(this);
+
+        // Native WinUI 3 Mica Backdrop + Tall Custom TitleBar
+        SystemBackdrop = new MicaBackdrop();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBarDragRegion);
+
+        if (AppWindowTitleBar.IsCustomizationSupported())
+        {
+            var tb = AppWindow.TitleBar;
+            tb.PreferredHeightOption = TitleBarHeightOption.Tall;
+            tb.ButtonBackgroundColor = Colors.Transparent;
+            tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+        }
+
+        string icoPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+        if (File.Exists(icoPath))
+        {
+            AppWindow.SetIcon(icoPath);
+            TitleBarAppIcon.Source = new BitmapImage(new Uri(icoPath));
+        }
+
+        ConfigureInitialWindowBounds();
 
         _tempBoxes = [PtTemp0, PtTemp1, PtTemp2, PtTemp3, PtTemp4];
         _rpmSliders = [PtRpm0, PtRpm1, PtRpm2, PtRpm3, PtRpm4];
         _rpmLabels = [PtRpmLabel0, PtRpmLabel1, PtRpmLabel2, PtRpmLabel3, PtRpmLabel4];
 
-        _telemetryTimer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromSeconds(2.5)
-        };
+        _telemetryTimer = DispatcherQueue.CreateTimer();
+        _telemetryTimer.Interval = TimeSpan.FromSeconds(2.5);
         _telemetryTimer.Tick += async (_, _) => await RefreshTelemetryAsync(fullSync: false);
 
-        Loaded += MainWindow_Loaded;
-        Closing += MainWindow_Closing;
+        AppWindow.Closing += OnAppWindowClosing;
         Closed += (_, _) =>
         {
             _telemetryTimer.Stop();
@@ -60,20 +106,41 @@ public partial class MainWindow : FluentWindow
         };
     }
 
-    private void MainWindow_Closing(object? sender, CancelEventArgs e)
+    private void ConfigureInitialWindowBounds()
     {
-        if (!_forceExit && (_config.MinimizeToTray && (_config.EnableScreenshotTool || StartupService.IsAutoStartEnabled())))
+        double scale = Math.Max(1.0, GetDpiForWindow(_hwnd) / 96.0);
+        IntPtr hMon = MonitorFromWindow(_hwnd, 1 /* MONITOR_DEFAULTTOPRIMARY */);
+        if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, 0 /* MDT_EFFECTIVE_DPI */, out uint dpiX, out _) == 0 && dpiX >= 96)
         {
-            e.Cancel = true;
-            _telemetryTimer.Stop();
-            Hide();
-            _captureManager?.EnsureTrayIcon(true);
+            scale = dpiX / 96.0;
         }
+
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        int maxW = display is not null ? display.WorkArea.Width - 40 : 1920;
+        int maxH = display is not null ? display.WorkArea.Height - 40 : 1080;
+
+        int wPx = Math.Min(maxW, (int)Math.Round(900 * scale));
+        int hPx = Math.Min(maxH, (int)Math.Round(820 * scale));
+        AppWindow.Resize(new SizeInt32(wPx, hPx));
+
+        if (display is not null)
+        {
+            var work = display.WorkArea;
+            int x = work.X + Math.Max(0, (work.Width - wPx) / 2);
+            int y = work.Y + Math.Max(0, (work.Height - hPx) / 2);
+            AppWindow.Move(new PointInt32(x, y));
+        }
+    }
+
+    public void InitializeAndActivate()
+    {
+        EnsureCoreServicesAttached();
+        InitializeUiStateAsync();
+        Activate();
     }
 
     public void StartInBackgroundTray()
     {
-        _ = new WindowInteropHelper(this).EnsureHandle();
         EnsureCoreServicesAttached();
         _captureManager?.EnsureTrayIcon(true);
         if (_config.EnableScreenshotTool && _config.EnableScreenshotHotkey)
@@ -81,6 +148,17 @@ public partial class MainWindow : FluentWindow
             _captureManager?.SetHotkeyEnabled(true);
         }
         _ = TryRestoreSavedHardwareOnStartupAsync();
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (!_forceExit && _config.MinimizeToTray && (_config.EnableScreenshotTool || StartupService.IsAutoStartEnabled()))
+        {
+            args.Cancel = true;
+            _telemetryTimer.Stop();
+            AppWindow.Hide();
+            _captureManager?.EnsureTrayIcon(true);
+        }
     }
 
     private void EnsureCoreServicesAttached()
@@ -91,19 +169,77 @@ public partial class MainWindow : FluentWindow
         _coreAttached = true;
         _captureManager = new ScreenCaptureManager(
             this,
-            (title, msg, isErr) => Dispatcher.Invoke(() =>
+            _hwnd,
+            (title, msg, isErr) => DispatcherQueue.TryEnqueue(() =>
             {
-                if (IsVisible)
-                    ShowToast(title, msg, isErr ? InfoBarSeverity.Error : InfoBarSeverity.Success);
+                if (AppWindow.IsVisible)
+                    ShowToast(title, msg, isErr ? ToastSeverity.Error : ToastSeverity.Success);
             }),
-            () => Dispatcher.Invoke(RestoreFromTray),
-            () => Dispatcher.Invoke(() =>
+            () => DispatcherQueue.TryEnqueue(RestoreFromTray),
+            () => DispatcherQueue.TryEnqueue(() =>
             {
                 _forceExit = true;
                 Close();
-                Application.Current.Shutdown();
             }));
         _captureManager.AttachToWindow();
+    }
+
+    private void RestoreFromTray()
+    {
+        if (!_uiLoadedOnce)
+        {
+            InitializeUiStateAsync();
+        }
+
+        AppWindow.Show();
+        if (AppWindow.Presenter is OverlappedPresenter p && p.State == OverlappedPresenterState.Minimized)
+        {
+            p.Restore();
+        }
+        Activate();
+        SetForegroundWindow(_hwnd);
+
+        RefreshAutoStartUiState();
+        if (!_telemetryTimer.IsRunning)
+        {
+            _ = RefreshTelemetryAsync(fullSync: false);
+            _telemetryTimer.Start();
+        }
+    }
+
+    private async void InitializeUiStateAsync()
+    {
+        _uiLoadedOnce = true;
+        bool isAdmin = ElevationHelper.IsAdministrator();
+        AdminBadge.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
+        ElevateBtn.Visibility = isAdmin ? Visibility.Collapsed : Visibility.Visible;
+
+        _suppressUiEvents = true;
+        ChkAutoApplyCurve.IsChecked = _config.AutoApplyFanCurveOnModeChange;
+        ToggleScreenshotFeature.IsOn = _config.EnableScreenshotTool;
+        ChkEnableSnapHotkey.IsChecked = _config.EnableScreenshotHotkey;
+        ChkHideBeforeSnap.IsChecked = _config.HideWindowBeforeCapture;
+        ChkMinimizeToTray.IsChecked = _config.MinimizeToTray;
+        ChkStartMinimized.IsChecked = _config.StartMinimizedOnBoot;
+        ChkRestoreOnStartup.IsChecked = _config.RestoreHardwareOnStartup;
+        _suppressUiEvents = false;
+
+        RefreshAutoStartUiState();
+        ApplyScreenshotSettings(notifyConflict: false);
+        LoadCurveIntoEditor(_editingCurveMode);
+        MainScrollViewer.ChangeView(0, 0, null, true);
+        await TryRestoreSavedHardwareOnStartupAsync();
+        await RefreshTelemetryAsync(fullSync: true);
+        MainScrollViewer.ChangeView(0, 0, null, true);
+        _telemetryTimer.Start();
+
+        if (!isAdmin)
+        {
+            ShowToast(
+                "Chế độ giới hạn quyền",
+                "Nhấn 'Cấp quyền Admin' góc trên để mở khóa Power Mode, GPU OC và Quạt EC.",
+                ToastSeverity.Warning);
+        }
     }
 
     private async Task TryRestoreSavedHardwareOnStartupAsync()
@@ -120,9 +256,7 @@ public partial class MainWindow : FluentWindow
             try
             {
                 if (_config.SavedCoreOffsetMhz != 0 || _config.SavedMemoryOffsetMhz != 0)
-                {
                     GpuService.ApplyOverclock(_config.SavedCoreOffsetMhz, _config.SavedMemoryOffsetMhz);
-                }
             }
             catch { }
 
@@ -136,58 +270,6 @@ public partial class MainWindow : FluentWindow
             }
             catch { }
         });
-    }
-
-    private void RestoreFromTray()
-    {
-        if (!IsVisible)
-            Show();
-        if (WindowState == WindowState.Minimized)
-            WindowState = WindowState.Normal;
-        Activate();
-        Topmost = true;
-        Topmost = false;
-        Focus();
-        RefreshAutoStartUiState();
-        if (!_telemetryTimer.IsEnabled)
-        {
-            _ = RefreshTelemetryAsync(fullSync: false);
-            _telemetryTimer.Start();
-        }
-    }
-
-    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
-    {
-        bool isAdmin = ElevationHelper.IsAdministrator();
-        AdminBadge.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
-        ElevateBtn.Visibility = isAdmin ? Visibility.Collapsed : Visibility.Visible;
-
-        EnsureCoreServicesAttached();
-
-        _suppressUiEvents = true;
-        ChkAutoApplyCurve.IsChecked = _config.AutoApplyFanCurveOnModeChange;
-        ToggleScreenshotFeature.IsChecked = _config.EnableScreenshotTool;
-        ChkEnableSnapHotkey.IsChecked = _config.EnableScreenshotHotkey;
-        ChkHideBeforeSnap.IsChecked = _config.HideWindowBeforeCapture;
-        ChkMinimizeToTray.IsChecked = _config.MinimizeToTray;
-        ChkStartMinimized.IsChecked = _config.StartMinimizedOnBoot;
-        ChkRestoreOnStartup.IsChecked = _config.RestoreHardwareOnStartup;
-        _suppressUiEvents = false;
-
-        RefreshAutoStartUiState();
-        ApplyScreenshotSettings(notifyConflict: false);
-        LoadCurveIntoEditor(_editingCurveMode);
-        await TryRestoreSavedHardwareOnStartupAsync();
-        await RefreshTelemetryAsync(fullSync: true);
-        _telemetryTimer.Start();
-
-        if (!isAdmin)
-        {
-            ShowToast(
-                "Chế độ giới hạn quyền",
-                "Nhấn 'Cấp quyền Admin' góc trên để mở khóa Power Mode, GPU OC và Quạt EC.",
-                InfoBarSeverity.Warning);
-        }
     }
 
     private sealed record HardwareSnapshot(
@@ -241,7 +323,6 @@ public partial class MainWindow : FluentWindow
         _suppressUiEvents = true;
         try
         {
-            // Hero Card 1: CPU & Fans
             int cpuTemp = snap.Sensors.CpuTempC;
             _lastLiveCpuTemp = cpuTemp;
             HeroCpuTempText.Text = cpuTemp > 0 ? $"CPU {cpuTemp}°C" : (ElevationHelper.IsAdministrator() ? "CPU --°C" : "Cần Admin");
@@ -249,7 +330,6 @@ public partial class MainWindow : FluentWindow
                 ? $"Quạt: {snap.Sensors.Fan1Rpm} / {snap.Sensors.Fan2Rpm} RPM"
                 : "Quạt: Cần quyền Admin để đọc";
 
-            // Hero Card 2: GPU
             if (snap.Gpu.Available)
             {
                 HeroGpuMainText.Text = $"{snap.Gpu.TemperatureC}°C · {snap.Gpu.UsagePercent}%";
@@ -281,7 +361,6 @@ public partial class MainWindow : FluentWindow
                 HeroGpuClocksText.Text = "Hybrid Mode tiết kiệm điện";
             }
 
-            // Hero Card 3: Battery & AC
             string acLabel = snap.PowerInfo.AcOnline
                 ? (snap.PowerInfo.IsCharging ? "Đang sạc AC" : "Đã cắm sạc AC")
                 : "Đang dùng Pin";
@@ -298,7 +377,6 @@ public partial class MainWindow : FluentWindow
                 HighlightBatteryMode(snap.BatteryMode.Value);
             }
 
-            // Power Mode
             if (snap.ActivePowerMode.HasValue)
             {
                 HighlightPowerMode(snap.ActivePowerMode.Value);
@@ -323,36 +401,25 @@ public partial class MainWindow : FluentWindow
                 PowerModeSubText.Text = "Cần quyền Administrator để đọc/đổi chế độ WMI LENOVO_GAMEZONE_DATA";
             }
 
-            // FnLock
             if (snap.FnLock.HasValue)
             {
-                ToggleFnLock.IsChecked = snap.FnLock.Value;
+                ToggleFnLock.IsOn = snap.FnLock.Value;
                 FnLockStatusText.Text = snap.FnLock.Value ? "Đang bật · F1–F12 trực tiếp" : "Đang tắt · Phím media mặc định";
             }
 
-            // Microphone
             ToggleMic.IsEnabled = snap.Mic.Available;
-            ToggleMic.IsChecked = snap.Mic.Available && snap.Mic.Enabled;
-            MicIconText.Text = (!snap.Mic.Available || !snap.Mic.Enabled) ? "\uF781" : "\uE720";
+            ToggleMic.IsOn = snap.Mic.Available && snap.Mic.Enabled;
+            MicIconGlyph.Glyph = (!snap.Mic.Available || !snap.Mic.Enabled) ? "\uF781" : "\uE720";
             MicStatusText.Text = !snap.Mic.Available
                 ? "Không tìm thấy thiết bị thu"
                 : (snap.Mic.Enabled ? $"Đang bật ({snap.Mic.ActiveEndpoints} thiết bị)" : "Đã tắt tiếng (Muted)");
 
-            // Camera
-            ToggleCamera.IsChecked = snap.Cam.SoftwareAllowed;
-            CamIconText.Text = (snap.Cam.HardwarePresent && snap.Cam.SoftwareAllowed) ? "\uE714" : "\uE960";
-            if (!snap.Cam.HardwarePresent)
-            {
-                CamStatusText.Text = snap.Cam.SoftwareAllowed
-                    ? "Công tắc E-Shutter cạnh máy: TẮT"
-                    : "Đã chặn · E-Shutter vật lý: TẮT";
-            }
-            else
-            {
-                CamStatusText.Text = snap.Cam.SoftwareAllowed ? "Sẵn sàng hoạt động" : "Đã chặn quyền truy cập Camera";
-            }
+            ToggleCamera.IsOn = snap.Cam.SoftwareAllowed;
+            CamIconGlyph.Glyph = (snap.Cam.HardwarePresent && snap.Cam.SoftwareAllowed) ? "\uE714" : "\uE960";
+            CamStatusText.Text = !snap.Cam.HardwarePresent
+                ? (snap.Cam.SoftwareAllowed ? "Công tắc E-Shutter cạnh máy: TẮT" : "Đã chặn · E-Shutter vật lý: TẮT")
+                : (snap.Cam.SoftwareAllowed ? "Sẵn sàng hoạt động" : "Đã chặn quyền truy cập Camera");
 
-            // Fan Mode Header
             HighlightFanMode(FanControlService.CurrentMode);
             string fanRpmSummary = snap.Sensors.Fan1Rpm >= 0 ? $" · {snap.Sensors.Fan1Rpm}/{snap.Sensors.Fan2Rpm} RPM" : "";
             FanHeaderSubText.Text = FanControlService.CurrentMode switch
@@ -371,68 +438,79 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    private static void SetPillActive(Button btn, bool active)
+    {
+        var key = active ? "AccentButtonStyle" : "DefaultButtonStyle";
+        if (Application.Current.Resources.TryGetValue(key, out var styleObj) && styleObj is Style s)
+            btn.Style = s;
+    }
+
     private void HighlightPowerMode(PowerMode mode)
     {
-        BtnPowerQuiet.Appearance = mode == PowerMode.Quiet ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        BtnPowerBalance.Appearance = mode == PowerMode.Balance ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        BtnPowerPerf.Appearance = mode is PowerMode.Performance or PowerMode.Custom ? ControlAppearance.Primary : ControlAppearance.Secondary;
+        SetPillActive(BtnPowerQuiet, mode == PowerMode.Quiet);
+        SetPillActive(BtnPowerBalance, mode == PowerMode.Balance);
+        SetPillActive(BtnPowerPerf, mode is PowerMode.Performance or PowerMode.Custom);
     }
 
     private void HighlightBatteryMode(BatteryChargeMode mode)
     {
-        BtnBattConservation.Appearance = mode == BatteryChargeMode.Conservation ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        BtnBattNormal.Appearance = mode == BatteryChargeMode.Normal ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        BtnBattRapid.Appearance = mode == BatteryChargeMode.Rapid ? ControlAppearance.Primary : ControlAppearance.Secondary;
+        SetPillActive(BtnBattConservation, mode == BatteryChargeMode.Conservation);
+        SetPillActive(BtnBattNormal, mode == BatteryChargeMode.Normal);
+        SetPillActive(BtnBattRapid, mode == BatteryChargeMode.Rapid);
     }
 
     private void HighlightFanMode(FanOperatingMode mode)
     {
-        BtnFanAuto.Appearance = mode == FanOperatingMode.BiosAuto ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        BtnFanCurve.Appearance = mode == FanOperatingMode.CustomCurve ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        BtnFanMax.Appearance = mode == FanOperatingMode.MaxSpeed ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        BtnFanLock.Appearance = mode == FanOperatingMode.FanLock ? ControlAppearance.Primary : ControlAppearance.Secondary;
+        SetPillActive(BtnFanAuto, mode == FanOperatingMode.BiosAuto);
+        SetPillActive(BtnFanCurve, mode == FanOperatingMode.CustomCurve);
+        SetPillActive(BtnFanMax, mode == FanOperatingMode.MaxSpeed);
+        SetPillActive(BtnFanLock, mode == FanOperatingMode.FanLock);
     }
 
     private void HighlightCurveTab(PowerMode mode)
     {
-        TabCurveQuiet.Appearance = mode == PowerMode.Quiet ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        TabCurveBalance.Appearance = mode == PowerMode.Balance ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        TabCurvePerf.Appearance = mode == PowerMode.Performance ? ControlAppearance.Primary : ControlAppearance.Secondary;
+        SetPillActive(TabCurveQuiet, mode == PowerMode.Quiet);
+        SetPillActive(TabCurveBalance, mode == PowerMode.Balance);
+        SetPillActive(TabCurvePerf, mode == PowerMode.Performance);
     }
 
-    private async void ShowToast(string title, string message, InfoBarSeverity severity = InfoBarSeverity.Success)
+    #region Smooth WinUI 3 Floating Toast
+
+    private async void ShowToast(string title, string message, ToastSeverity severity = ToastSeverity.Success)
     {
         _toastCts?.Cancel();
         var cts = new CancellationTokenSource();
         _toastCts = cts;
 
-        var (glyph, fgHex, bgHex, holdMs) = severity switch
+        var (glyph, fg, bg, holdMs) = severity switch
         {
-            InfoBarSeverity.Error => ("\uEA39", "#FF99A4", "#2EFF99A4", 4200),
-            InfoBarSeverity.Warning => ("\uE7BA", "#FCE100", "#26FCE100", 3800),
-            InfoBarSeverity.Informational => ("\uE946", "#60CDFF", "#2660CDFF", 3200),
-            _ => ("\uE73E", "#4CC38A", "#264CC38A", 2500)
+            ToastSeverity.Error => ("\uEA39", Color.FromArgb(255, 255, 153, 164), Color.FromArgb(46, 255, 153, 164), 4200),
+            ToastSeverity.Warning => ("\uE7BA", Color.FromArgb(255, 252, 225, 0), Color.FromArgb(38, 252, 225, 0), 3800),
+            ToastSeverity.Informational => ("\uE946", Color.FromArgb(255, 96, 205, 255), Color.FromArgb(38, 96, 205, 255), 3200),
+            _ => ("\uE73E", Color.FromArgb(255, 76, 195, 138), Color.FromArgb(38, 76, 195, 138), 2500)
         };
 
         ToastTitleText.Text = title;
         ToastMessageText.Text = message;
-        ToastIconGlyph.Text = glyph;
-        ToastIconGlyph.Foreground = (SolidColorBrush)new BrushConverter().ConvertFromString(fgHex)!;
-        ToastIconBadge.Background = (SolidColorBrush)new BrushConverter().ConvertFromString(bgHex)!;
-
-        FloatingToastBorder.BeginAnimation(OpacityProperty, null);
-        ToastTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+        ToastIconGlyph.Glyph = glyph;
+        ToastIconGlyph.Foreground = new SolidColorBrush(fg);
+        ToastIconBadge.Background = new SolidColorBrush(bg);
 
         FloatingToastBorder.Opacity = 0;
         ToastTranslate.Y = 14;
         FloatingToastBorder.Visibility = Visibility.Visible;
 
-        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-        FloatingToastBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(170)) { EasingFunction = easeOut });
-        ToastTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = easeOut });
-
         try
         {
+            for (int step = 1; step <= 8; step++)
+            {
+                double t = step / 8.0;
+                double ease = 1.0 - Math.Pow(1.0 - t, 3);
+                FloatingToastBorder.Opacity = ease;
+                ToastTranslate.Y = 14 * (1.0 - ease);
+                await Task.Delay(18, cts.Token);
+            }
+
             await Task.Delay(holdMs, cts.Token);
             await HideToastAnimatedAsync(cts.Token);
         }
@@ -443,15 +521,16 @@ public partial class MainWindow : FluentWindow
 
     private async Task HideToastAnimatedAsync(CancellationToken token)
     {
-        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
-        FloatingToastBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(FloatingToastBorder.Opacity, 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = easeIn });
-        ToastTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(ToastTranslate.Y, 10, TimeSpan.FromMilliseconds(200)) { EasingFunction = easeIn });
-
-        await Task.Delay(210, token);
-        if (!token.IsCancellationRequested)
+        double startOp = FloatingToastBorder.Opacity;
+        for (int step = 1; step <= 8; step++)
         {
-            FloatingToastBorder.Visibility = Visibility.Collapsed;
+            double t = step / 8.0;
+            FloatingToastBorder.Opacity = startOp * (1.0 - t);
+            ToastTranslate.Y = 10 * t;
+            await Task.Delay(18, token);
         }
+        if (!token.IsCancellationRequested)
+            FloatingToastBorder.Visibility = Visibility.Collapsed;
     }
 
     private async void DismissToastBtn_Click(object sender, RoutedEventArgs e)
@@ -459,23 +538,20 @@ public partial class MainWindow : FluentWindow
         _toastCts?.Cancel();
         var cts = new CancellationTokenSource();
         _toastCts = cts;
-        try
-        {
-            await HideToastAnimatedAsync(cts.Token);
-        }
-        catch (TaskCanceledException)
-        {
-        }
+        try { await HideToastAnimatedAsync(cts.Token); }
+        catch (TaskCanceledException) { }
     }
 
-    #region Header & Mode Events
+    #endregion
+
+    #region Header & Power / Battery Modes
 
     private void ElevateBtn_Click(object sender, RoutedEventArgs e)
     {
         if (ElevationHelper.TryRestartAsAdministrator("--elevated"))
         {
             _forceExit = true;
-            Application.Current.Shutdown();
+            Close();
         }
     }
 
@@ -486,7 +562,7 @@ public partial class MainWindow : FluentWindow
 
     private async void PowerModeBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents || sender is not Wpf.Ui.Controls.Button btn || btn.Tag is not string tag)
+        if (_suppressUiEvents || sender is not Button btn || btn.Tag is not string tag)
             return;
 
         var target = tag switch
@@ -515,14 +591,14 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Không thể đổi chế độ hiệu năng", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Không thể đổi chế độ hiệu năng", ex.Message, ToastSeverity.Error);
             await RefreshTelemetryAsync(fullSync: false);
         }
     }
 
     private async void BatteryModeBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents || sender is not Wpf.Ui.Controls.Button btn || btn.Tag is not string tag)
+        if (_suppressUiEvents || sender is not Button btn || btn.Tag is not string tag)
             return;
 
         var target = tag switch
@@ -540,7 +616,7 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi chế độ pin", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi chế độ pin", ex.Message, ToastSeverity.Error);
         }
     }
 
@@ -548,10 +624,10 @@ public partial class MainWindow : FluentWindow
 
     #region Quick Toggles (FnLock, Mic, Camera)
 
-    private async void ToggleFnLock_Click(object sender, RoutedEventArgs e)
+    private async void ToggleFnLock_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        bool target = ToggleFnLock.IsChecked == true;
+        bool target = ToggleFnLock.IsOn;
         try
         {
             await Task.Run(() => EnergyDriver.SetFnLock(target));
@@ -559,15 +635,15 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi FnLock", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi FnLock", ex.Message, ToastSeverity.Error);
             await RefreshTelemetryAsync(fullSync: false);
         }
     }
 
-    private async void ToggleMic_Click(object sender, RoutedEventArgs e)
+    private async void ToggleMic_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        bool target = ToggleMic.IsChecked == true;
+        bool target = ToggleMic.IsOn;
         try
         {
             await Task.Run(() => PrivacyService.SetMicrophoneEnabled(target));
@@ -575,15 +651,15 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi Microphone", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi Microphone", ex.Message, ToastSeverity.Error);
             await RefreshTelemetryAsync(fullSync: false);
         }
     }
 
-    private async void ToggleCamera_Click(object sender, RoutedEventArgs e)
+    private async void ToggleCamera_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        bool target = ToggleCamera.IsChecked == true;
+        bool target = ToggleCamera.IsOn;
         try
         {
             await Task.Run(() => PrivacyService.SetCameraEnabled(target));
@@ -592,14 +668,14 @@ public partial class MainWindow : FluentWindow
             {
                 ShowToast(
                     "Đã bật quyền Camera trên Windows",
-                    "Lưu ý: Công tắc E-Shutter vật lý bên cạnh phải laptop đang gạt TẮT. Hãy gạt sang BẬT để kết nối phần cứng Camera.",
-                    InfoBarSeverity.Informational);
+                    "Công tắc E-Shutter vật lý cạnh phải laptop đang gạt TẮT. Hãy gạt sang BẬT để kết nối phần cứng Camera.",
+                    ToastSeverity.Informational);
             }
             await RefreshTelemetryAsync(fullSync: false);
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi Camera", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi Camera", ex.Message, ToastSeverity.Error);
             await RefreshTelemetryAsync(fullSync: false);
         }
     }
@@ -638,13 +714,13 @@ public partial class MainWindow : FluentWindow
     {
         var profile = _config.GetProfileForMode(_editingCurveMode);
         profile.ZeroRpmIdle = ChkZeroRpmIdle.IsChecked == true;
-        profile.Hysteresis = (int)Math.Round(NumHysteresis.Value ?? 5);
-        profile.Acceleration = (int)Math.Round(NumAccel.Value ?? 2);
+        profile.Hysteresis = double.IsNaN(NumHysteresis.Value) ? 5 : (int)Math.Round(NumHysteresis.Value);
+        profile.Acceleration = double.IsNaN(NumAccel.Value) ? 2 : (int)Math.Round(NumAccel.Value);
 
         for (int i = 0; i < 5; i++)
         {
             int minT = i == 0 ? 35 : profile.Points[i - 1].TempC + 2;
-            int rawT = (int)Math.Round(_tempBoxes[i].Value ?? (45 + i * 10));
+            int rawT = double.IsNaN(_tempBoxes[i].Value) ? (45 + i * 10) : (int)Math.Round(_tempBoxes[i].Value);
             int clampedT = Math.Clamp(rawT, minT, 96 + i);
 
             int minR = i == 0 ? (profile.ZeroRpmIdle ? 0 : 1400) : Math.Max(1400, profile.Points[i - 1].Rpm);
@@ -660,7 +736,7 @@ public partial class MainWindow : FluentWindow
 
     private void CurveProfileTab_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Wpf.Ui.Controls.Button btn || btn.Tag is not string tag)
+        if (sender is not Button btn || btn.Tag is not string tag)
             return;
 
         _editingCurveMode = tag switch
@@ -672,7 +748,7 @@ public partial class MainWindow : FluentWindow
         LoadCurveIntoEditor(_editingCurveMode);
     }
 
-    private void CurvePointInput_Changed(object sender, NumberBoxValueChangedEventArgs args)
+    private void CurvePointInput_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_suppressUiEvents || _tempBoxes.Length == 0) return;
         SyncEditorToProfile();
@@ -680,7 +756,7 @@ public partial class MainWindow : FluentWindow
         DrawFanCurve();
     }
 
-    private void CurvePointSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void CurvePointSlider_Changed(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppressUiEvents || _rpmSliders.Length == 0) return;
         SyncEditorToProfile();
@@ -696,7 +772,7 @@ public partial class MainWindow : FluentWindow
         DrawFanCurve();
     }
 
-    private void HysteresisOrAccel_Changed(object sender, NumberBoxValueChangedEventArgs args)
+    private void HysteresisOrAccel_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_suppressUiEvents || _tempBoxes.Length == 0) return;
         SyncEditorToProfile();
@@ -712,10 +788,9 @@ public partial class MainWindow : FluentWindow
 
     private async void FanQuickMode_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressUiEvents || sender is not Wpf.Ui.Controls.Button btn || btn.Tag is not string tag)
+        if (_suppressUiEvents || sender is not Button btn || btn.Tag is not string tag)
             return;
 
-        e.Handled = true;
         try
         {
             switch (tag)
@@ -750,7 +825,7 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi điều khiển quạt", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi điều khiển quạt", ex.Message, ToastSeverity.Error);
         }
     }
 
@@ -763,12 +838,12 @@ public partial class MainWindow : FluentWindow
             _config.Save();
             var prof = _config.GetProfileForMode(_editingCurveMode);
             await Task.Run(() => FanControlService.ApplyCustomCurve(prof));
-            ShowToast("Đã áp dụng đường quạt EC", $"Đường quạt {_editingCurveMode} đã được nạp và khóa trực tiếp trên EC (không tốn CPU chạy nền).");
+            ShowToast("Đã áp dụng đường quạt EC", $"Đường quạt {_editingCurveMode} đã được nạp và khóa trực tiếp trên EC.");
             await RefreshTelemetryAsync(fullSync: false);
         }
         catch (Exception ex)
         {
-            ShowToast("Không thể ghi đường quạt EC", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Không thể ghi đường quạt EC", ex.Message, ToastSeverity.Error);
         }
     }
 
@@ -784,13 +859,13 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi khôi phục BIOS", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi khôi phục BIOS", ex.Message, ToastSeverity.Error);
         }
     }
 
     #endregion
 
-    #region Interactive Fan Curve Canvas Rendering
+    #region Interactive WinUI 3 Fan Curve Canvas
 
     private const double PadLeft = 36;
     private const double PadRight = 14;
@@ -802,7 +877,7 @@ public partial class MainWindow : FluentWindow
 
     private void FanCurveCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => DrawFanCurve();
 
-    private Point DataToCanvas(double tempC, double rpm, double w, double h)
+    private static Point DataToCanvas(double tempC, double rpm, double w, double h)
     {
         double plotW = Math.Max(10, w - PadLeft - PadRight);
         double plotH = Math.Max(10, h - PadTop - PadBottom);
@@ -811,7 +886,7 @@ public partial class MainWindow : FluentWindow
         return new Point(x, y);
     }
 
-    private (int TempC, int Rpm) CanvasToData(Point pt, double w, double h)
+    private static (int TempC, int Rpm) CanvasToData(Point pt, double w, double h)
     {
         double plotW = Math.Max(10, w - PadLeft - PadRight);
         double plotH = Math.Max(10, h - PadTop - PadBottom);
@@ -831,23 +906,18 @@ public partial class MainWindow : FluentWindow
         double h = FanCurveCanvas.ActualHeight;
         FanCurveCanvas.Children.Clear();
 
-        var gridBrush = new SolidColorBrush(Color.FromArgb(32, 140, 140, 150));
-        var labelBrush = TryFindResource("TextFillColorTertiaryBrush") as Brush ?? Brushes.Gray;
-        var accentBrush = TryFindResource("SystemAccentColorSecondaryBrush") as SolidColorBrush
-                          ?? new SolidColorBrush(Color.FromRgb(76, 194, 255));
+        var gridBrush = new SolidColorBrush(Color.FromArgb(36, 150, 150, 160));
+        var labelBrush = new SolidColorBrush(Color.FromArgb(175, 165, 170, 180));
+        var accentCol = Color.FromArgb(255, 96, 205, 255);
+        var accentBrush = new SolidColorBrush(accentCol);
 
-        // Horizontal RPM grid lines
         foreach (int rpm in new[] { 0, 1500, 3000, 4500 })
         {
             var p1 = DataToCanvas(MinGraphTemp, rpm, w, h);
             var p2 = DataToCanvas(MaxGraphTemp, rpm, w, h);
-            FanCurveCanvas.Children.Add(new Line
-            {
-                X1 = p1.X, Y1 = p1.Y, X2 = p2.X, Y2 = p2.Y,
-                Stroke = gridBrush, StrokeThickness = 1
-            });
+            FanCurveCanvas.Children.Add(new Line { X1 = p1.X, Y1 = p1.Y, X2 = p2.X, Y2 = p2.Y, Stroke = gridBrush, StrokeThickness = 1 });
 
-            var lbl = new System.Windows.Controls.TextBlock
+            var lbl = new TextBlock
             {
                 Text = rpm == 0 ? "0" : $"{rpm / 1000.0:0.#}k",
                 FontSize = 10,
@@ -858,40 +928,30 @@ public partial class MainWindow : FluentWindow
             FanCurveCanvas.Children.Add(lbl);
         }
 
-        // Vertical Temp grid lines
         foreach (int t in new[] { 40, 60, 80, 95 })
         {
             var p1 = DataToCanvas(t, 0, w, h);
             var p2 = DataToCanvas(t, MaxGraphRpm, w, h);
-            FanCurveCanvas.Children.Add(new Line
-            {
-                X1 = p1.X, Y1 = p1.Y, X2 = p2.X, Y2 = p2.Y,
-                Stroke = gridBrush, StrokeThickness = 1
-            });
+            FanCurveCanvas.Children.Add(new Line { X1 = p1.X, Y1 = p1.Y, X2 = p2.X, Y2 = p2.Y, Stroke = gridBrush, StrokeThickness = 1 });
 
-            var lbl = new System.Windows.Controls.TextBlock
-            {
-                Text = $"{t}°",
-                FontSize = 10,
-                Foreground = labelBrush
-            };
+            var lbl = new TextBlock { Text = $"{t}°", FontSize = 10, Foreground = labelBrush };
             Canvas.SetLeft(lbl, p1.X - 9);
             Canvas.SetTop(lbl, h - 18);
             FanCurveCanvas.Children.Add(lbl);
         }
 
-        // Live CPU Temp vertical marker
         if (_lastLiveCpuTemp >= 30 && _lastLiveCpuTemp <= 100)
         {
             var cTop = DataToCanvas(_lastLiveCpuTemp, MaxGraphRpm, w, h);
             var cBot = DataToCanvas(_lastLiveCpuTemp, 0, w, h);
-            FanCurveCanvas.Children.Add(new Line
+            var dashLine = new Line
             {
                 X1 = cTop.X, Y1 = cTop.Y, X2 = cBot.X, Y2 = cBot.Y,
-                Stroke = new SolidColorBrush(Color.FromArgb(150, 255, 160, 60)),
+                Stroke = new SolidColorBrush(Color.FromArgb(170, 255, 165, 60)),
                 StrokeThickness = 1.5,
                 StrokeDashArray = [3, 3]
-            });
+            };
+            FanCurveCanvas.Children.Add(dashLine);
         }
 
         var profile = _config.GetProfileForMode(_editingCurveMode);
@@ -902,34 +962,27 @@ public partial class MainWindow : FluentWindow
         double idleRpm = profile.ZeroRpmIdle ? 0 : Math.Max(1400, profile.Points[0].Rpm);
         polyPoints.Add(DataToCanvas(MinGraphTemp, idleRpm, w, h));
         if (profile.ZeroRpmIdle)
-        {
             polyPoints.Add(DataToCanvas(Math.Max(MinGraphTemp, profile.Points[0].TempC - 1), 0, w, h));
-        }
 
         for (int i = 0; i < 5; i++)
-        {
             polyPoints.Add(DataToCanvas(profile.Points[i].TempC, profile.Points[i].Rpm, w, h));
-        }
+
         polyPoints.Add(DataToCanvas(MaxGraphTemp, Math.Max(profile.Points[4].Rpm, 4200), w, h));
 
-        // Shaded area fill
-        var areaPoints = new PointCollection(polyPoints)
-        {
-            DataToCanvas(MaxGraphTemp, 0, w, h),
-            DataToCanvas(MinGraphTemp, 0, w, h)
-        };
-        var accentCol = accentBrush.Color;
-        var fillGrad = new LinearGradientBrush(
-            Color.FromArgb(65, accentCol.R, accentCol.G, accentCol.B),
-            Color.FromArgb(5, accentCol.R, accentCol.G, accentCol.B),
-            90);
-        FanCurveCanvas.Children.Add(new Polygon
-        {
-            Points = areaPoints,
-            Fill = fillGrad
-        });
+        var areaPoints = new PointCollection();
+        foreach (var p in polyPoints) areaPoints.Add(p);
+        areaPoints.Add(DataToCanvas(MaxGraphTemp, 0, w, h));
+        areaPoints.Add(DataToCanvas(MinGraphTemp, 0, w, h));
 
-        // Main curve line
+        var fillGrad = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1)
+        };
+        fillGrad.GradientStops.Add(new GradientStop { Color = Color.FromArgb(65, accentCol.R, accentCol.G, accentCol.B), Offset = 0 });
+        fillGrad.GradientStops.Add(new GradientStop { Color = Color.FromArgb(5, accentCol.R, accentCol.G, accentCol.B), Offset = 1 });
+
+        FanCurveCanvas.Children.Add(new Polygon { Points = areaPoints, Fill = fillGrad });
         FanCurveCanvas.Children.Add(new Polyline
         {
             Points = polyPoints,
@@ -938,7 +991,6 @@ public partial class MainWindow : FluentWindow
             StrokeLineJoin = PenLineJoin.Round
         });
 
-        // Draggable point handles
         for (int i = 0; i < 5; i++)
         {
             var pt = DataToCanvas(profile.Points[i].TempC, profile.Points[i].Rpm, w, h);
@@ -947,20 +999,19 @@ public partial class MainWindow : FluentWindow
                 Width = 11,
                 Height = 11,
                 Fill = accentBrush,
-                Stroke = Brushes.White,
-                StrokeThickness = 2,
-                Cursor = Cursors.Hand,
-                ToolTip = $"Điểm {i + 1}: {profile.Points[i].TempC}°C → {profile.Points[i].Rpm} RPM"
+                Stroke = new SolidColorBrush(Colors.White),
+                StrokeThickness = 2
             };
+            ToolTipService.SetToolTip(dot, $"Điểm {i + 1}: {profile.Points[i].TempC}°C → {profile.Points[i].Rpm} RPM");
             Canvas.SetLeft(dot, pt.X - 5.5);
             Canvas.SetTop(dot, pt.Y - 5.5);
             FanCurveCanvas.Children.Add(dot);
         }
     }
 
-    private void FanCurveCanvas_MouseDown(object sender, MouseButtonEventArgs e)
+    private void FanCurveCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        var pos = e.GetPosition(FanCurveCanvas);
+        var pos = e.GetCurrentPoint(FanCurveCanvas).Position;
         var profile = _config.GetProfileForMode(_editingCurveMode);
         double w = FanCurveCanvas.ActualWidth;
         double h = FanCurveCanvas.ActualHeight;
@@ -968,22 +1019,26 @@ public partial class MainWindow : FluentWindow
         for (int i = 0; i < profile.Points.Count; i++)
         {
             var pt = DataToCanvas(profile.Points[i].TempC, profile.Points[i].Rpm, w, h);
-            if ((pt - pos).Length <= 14)
+            double dist = Math.Sqrt(Math.Pow(pt.X - pos.X, 2) + Math.Pow(pt.Y - pos.Y, 2));
+            if (dist <= 14)
             {
                 _dragPointIndex = i;
-                FanCurveCanvas.CaptureMouse();
+                FanCurveCanvas.CapturePointer(e.Pointer);
                 break;
             }
         }
     }
 
-    private void FanCurveCanvas_MouseMove(object sender, MouseEventArgs e)
+    private void FanCurveCanvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_dragPointIndex < 0 || e.LeftButton != MouseButtonState.Pressed)
+        if (_dragPointIndex < 0)
             return;
 
-        var pos = e.GetPosition(FanCurveCanvas);
-        var (temp, rpm) = CanvasToData(pos, FanCurveCanvas.ActualWidth, FanCurveCanvas.ActualHeight);
+        var ptProp = e.GetCurrentPoint(FanCurveCanvas);
+        if (!ptProp.Properties.IsLeftButtonPressed)
+            return;
+
+        var (temp, rpm) = CanvasToData(ptProp.Position, FanCurveCanvas.ActualWidth, FanCurveCanvas.ActualHeight);
 
         _suppressUiEvents = true;
         _tempBoxes[_dragPointIndex].Value = temp;
@@ -994,12 +1049,12 @@ public partial class MainWindow : FluentWindow
         LoadCurveIntoEditor(_editingCurveMode);
     }
 
-    private void FanCurveCanvas_MouseUp(object sender, MouseButtonEventArgs e)
+    private void FanCurveCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
         if (_dragPointIndex >= 0)
         {
             _dragPointIndex = -1;
-            FanCurveCanvas.ReleaseMouseCapture();
+            FanCurveCanvas.ReleasePointerCapture(e.Pointer);
             _config.Save();
         }
     }
@@ -1008,7 +1063,7 @@ public partial class MainWindow : FluentWindow
 
     #region GPU Overclock Controls
 
-    private void SliderGpuCore_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void SliderGpuCore_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppressUiEvents || NumGpuCore is null) return;
         _suppressUiEvents = true;
@@ -1016,15 +1071,15 @@ public partial class MainWindow : FluentWindow
         _suppressUiEvents = false;
     }
 
-    private void NumGpuCore_ValueChanged(object sender, NumberBoxValueChangedEventArgs args)
+    private void NumGpuCore_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_suppressUiEvents || SliderGpuCore is null) return;
         _suppressUiEvents = true;
-        SliderGpuCore.Value = NumGpuCore.Value ?? 0;
+        SliderGpuCore.Value = double.IsNaN(NumGpuCore.Value) ? 0 : NumGpuCore.Value;
         _suppressUiEvents = false;
     }
 
-    private void SliderGpuMem_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void SliderGpuMem_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_suppressUiEvents || NumGpuMem is null) return;
         _suppressUiEvents = true;
@@ -1032,18 +1087,18 @@ public partial class MainWindow : FluentWindow
         _suppressUiEvents = false;
     }
 
-    private void NumGpuMem_ValueChanged(object sender, NumberBoxValueChangedEventArgs args)
+    private void NumGpuMem_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_suppressUiEvents || SliderGpuMem is null) return;
         _suppressUiEvents = true;
-        SliderGpuMem.Value = NumGpuMem.Value ?? 0;
+        SliderGpuMem.Value = double.IsNaN(NumGpuMem.Value) ? 0 : NumGpuMem.Value;
         _suppressUiEvents = false;
     }
 
     private async void ApplyGpuOcBtn_Click(object sender, RoutedEventArgs e)
     {
-        int core = (int)Math.Round(NumGpuCore.Value ?? 0);
-        int mem = (int)Math.Round(NumGpuMem.Value ?? 0);
+        int core = double.IsNaN(NumGpuCore.Value) ? 0 : (int)Math.Round(NumGpuCore.Value);
+        int mem = double.IsNaN(NumGpuMem.Value) ? 0 : (int)Math.Round(NumGpuMem.Value);
 
         try
         {
@@ -1056,7 +1111,7 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi ép xung GPU", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi ép xung GPU", ex.Message, ToastSeverity.Error);
         }
     }
 
@@ -1073,7 +1128,7 @@ public partial class MainWindow : FluentWindow
         }
         catch (Exception ex)
         {
-            ShowToast("Lỗi reset GPU OC", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi reset GPU OC", ex.Message, ToastSeverity.Error);
         }
     }
 
@@ -1084,13 +1139,22 @@ public partial class MainWindow : FluentWindow
     private void ApplyScreenshotSettings(bool notifyConflict)
     {
         bool enabled = _config.EnableScreenshotTool;
-        ScreenshotOptionsPanel.IsEnabled = enabled;
         ScreenshotOptionsPanel.Opacity = enabled ? 1.0 : 0.45;
+        foreach (var child in ScreenshotOptionsPanel.Children)
+        {
+            if (child is Control c) c.IsEnabled = enabled;
+            else if (child is Panel p)
+            {
+                foreach (var sub in p.Children)
+                    if (sub is Control sc) sc.IsEnabled = enabled;
+            }
+        }
 
         if (!enabled)
         {
             _captureManager?.SetHotkeyEnabled(false);
-            _captureManager?.EnsureTrayIcon(false);
+            if (!StartupService.IsAutoStartEnabled())
+                _captureManager?.EnsureTrayIcon(false);
             ScreenshotHeaderSubText.Text = "Đã tắt tính năng chụp màn hình (phím tắt Ctrl + Shift + A được giải phóng)";
             return;
         }
@@ -1112,7 +1176,7 @@ public partial class MainWindow : FluentWindow
                     ShowToast(
                         "Trùng phím tắt Ctrl + Shift + A",
                         "Một ứng dụng khác đang chiếm Ctrl + Shift + A. Bạn vẫn có thể chụp qua các nút bên dưới hoặc khay hệ thống.",
-                        InfoBarSeverity.Warning);
+                        ToastSeverity.Warning);
                 }
             }
         }
@@ -1123,11 +1187,10 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    private void ToggleScreenshotFeature_Click(object sender, RoutedEventArgs e)
+    private void ToggleScreenshotFeature_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        e.Handled = true;
-        _config.EnableScreenshotTool = ToggleScreenshotFeature.IsChecked == true;
+        _config.EnableScreenshotTool = ToggleScreenshotFeature.IsOn;
         _config.Save();
         ApplyScreenshotSettings(notifyConflict: _config.EnableScreenshotTool);
 
@@ -1153,7 +1216,7 @@ public partial class MainWindow : FluentWindow
         if (!_config.EnableScreenshotTool || _captureManager is null)
             return;
 
-        if (sender is not Wpf.Ui.Controls.Button btn || btn.Tag is not string tag)
+        if (sender is not Button btn || btn.Tag is not string tag)
             return;
 
         var mode = tag switch
@@ -1178,7 +1241,7 @@ public partial class MainWindow : FluentWindow
         bool enabled = taskOn || regOn;
 
         _suppressUiEvents = true;
-        ToggleAutoStart.IsChecked = enabled;
+        ToggleAutoStart.IsOn = enabled;
         _suppressUiEvents = false;
 
         if (taskOn)
@@ -1196,12 +1259,11 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    private async void ToggleAutoStart_Click(object sender, RoutedEventArgs e)
+    private async void ToggleAutoStart_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
-        e.Handled = true;
 
-        bool target = ToggleAutoStart.IsChecked == true;
+        bool target = ToggleAutoStart.IsOn;
         bool startMin = _config.StartMinimizedOnBoot;
 
         try
@@ -1223,7 +1285,7 @@ public partial class MainWindow : FluentWindow
         catch (Exception ex)
         {
             RefreshAutoStartUiState();
-            ShowToast("Lỗi cấu hình Auto Start", ex.Message, InfoBarSeverity.Error);
+            ShowToast("Lỗi cấu hình Auto Start", ex.Message, ToastSeverity.Error);
         }
     }
 

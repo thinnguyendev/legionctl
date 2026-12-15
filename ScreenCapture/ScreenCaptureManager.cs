@@ -1,9 +1,9 @@
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Windows;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using Microsoft.UI.Xaml;
+using Windows.Graphics;
 
 namespace LegionCtl.ScreenCapture;
 
@@ -15,7 +15,7 @@ public enum CaptureMode
     Delayed3Seconds
 }
 
-public readonly record struct DetectedWindowRect(IntPtr Hwnd, Int32Rect BoundsPx, string Title);
+public readonly record struct DetectedWindowRect(IntPtr Hwnd, RectInt32 BoundsPx, string Title);
 
 public sealed class ScreenCaptureManager : IDisposable
 {
@@ -25,6 +25,8 @@ public sealed class ScreenCaptureManager : IDisposable
     private const uint MOD_NOREPEAT = 0x4000;
     private const uint VK_A = 0x41;
 
+    private const int GWLP_WNDPROC = -4;
+    private const int WM_GETMINMAXINFO = 0x0024;
     private const int WM_HOTKEY = 0x0312;
     private const int WM_USER_TRAY = 0x0400 + 77;
     private const int WM_LBUTTONUP = 0x0202;
@@ -32,7 +34,6 @@ public sealed class ScreenCaptureManager : IDisposable
     private const int WM_RBUTTONUP = 0x0205;
 
     private const uint NIM_ADD = 0x00000000;
-    private const uint NIM_MODIFY = 0x00000001;
     private const uint NIM_DELETE = 0x00000002;
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
@@ -43,27 +44,30 @@ public sealed class ScreenCaptureManager : IDisposable
     private const uint MF_STRING = 0x0000;
     private const uint MF_SEPARATOR = 0x0800;
 
+    private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, nuint wParam, nint lParam);
+
     private readonly Window _ownerWindow;
+    private readonly IntPtr _hwnd;
     private readonly Action<string, string, bool> _notifyCallback;
     private readonly Action _restoreWindowCallback;
     private readonly Action _exitAppCallback;
 
-    private IntPtr _hwnd;
-    private HwndSource? _hwndSource;
+    private WndProcDelegate? _wndProcDelegate;
+    private IntPtr _origWndProc;
     private bool _hotkeyRegistered;
     private bool _trayAdded;
     private IntPtr _hTrayIcon;
     private bool _isCapturing;
 
-    public bool IsHotkeyActive => _hotkeyRegistered;
-
     public ScreenCaptureManager(
         Window ownerWindow,
+        IntPtr hwnd,
         Action<string, string, bool> notifyCallback,
         Action restoreWindowCallback,
         Action exitAppCallback)
     {
         _ownerWindow = ownerWindow;
+        _hwnd = hwnd;
         _notifyCallback = notifyCallback;
         _restoreWindowCallback = restoreWindowCallback;
         _exitAppCallback = exitAppCallback;
@@ -71,9 +75,11 @@ public sealed class ScreenCaptureManager : IDisposable
 
     public void AttachToWindow()
     {
-        _hwnd = new WindowInteropHelper(_ownerWindow).EnsureHandle();
-        _hwndSource = HwndSource.FromHwnd(_hwnd);
-        _hwndSource?.AddHook(WndProc);
+        if (_hwnd == IntPtr.Zero || _wndProcDelegate is not null)
+            return;
+
+        _wndProcDelegate = CustomWndProc;
+        _origWndProc = SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(_wndProcDelegate));
     }
 
     public bool SetHotkeyEnabled(bool enabled)
@@ -119,9 +125,12 @@ public sealed class ScreenCaptureManager : IDisposable
 
         if (_hTrayIcon == IntPtr.Zero)
         {
-            var exePath = Environment.ProcessPath;
-            if (!string.IsNullOrEmpty(exePath))
-                _hTrayIcon = ExtractIconW(IntPtr.Zero, exePath, 0);
+            string icoFile = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+            if (File.Exists(icoFile))
+                _hTrayIcon = LoadImageW(IntPtr.Zero, icoFile, 1 /* IMAGE_ICON */, 32, 32, 0x0010 /* LR_LOADFROMFILE */);
+
+            if (_hTrayIcon == IntPtr.Zero && !string.IsNullOrEmpty(Environment.ProcessPath))
+                _hTrayIcon = ExtractIconW(IntPtr.Zero, Environment.ProcessPath, 0);
         }
 
         var nid = CreateNotifyData();
@@ -144,38 +153,48 @@ public sealed class ScreenCaptureManager : IDisposable
         szInfoTitle = string.Empty
     };
 
-    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    private unsafe IntPtr CustomWndProc(IntPtr hWnd, uint msg, nuint wParam, nint lParam)
     {
-        if (msg == Program.WmShowExistingInstance)
+        if (msg == WM_GETMINMAXINFO && lParam != 0)
         {
-            _restoreWindowCallback();
-            handled = true;
+            double scale = Math.Max(1.0, GetDpiForWindow(hWnd) / 96.0);
+            var mmi = (MINMAXINFO*)lParam;
+            mmi->ptMinTrackSize.X = (int)Math.Round(740 * scale);
+            mmi->ptMinTrackSize.Y = (int)Math.Round(560 * scale);
             return IntPtr.Zero;
         }
 
-        if (msg == WM_HOTKEY && wParam.ToInt32() == HOTKEY_ID_SNAP)
+        if (msg == Program.WmShowExistingInstance)
         {
-            handled = true;
-            _ = StartCaptureAsync(CaptureMode.RegionAndWindow, hideOwnerWindow: false);
+            _restoreWindowCallback();
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_HOTKEY && (int)wParam == HOTKEY_ID_SNAP)
+        {
+            _ownerWindow.DispatcherQueue.TryEnqueue(() =>
+            {
+                _ = StartCaptureAsync(CaptureMode.RegionAndWindow, hideOwnerWindow: false);
+            });
             return IntPtr.Zero;
         }
 
         if (msg == WM_USER_TRAY)
         {
-            int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
+            int mouseMsg = (int)(lParam & 0xFFFF);
             if (mouseMsg is WM_LBUTTONUP or WM_LBUTTONDBLCLK)
             {
                 _restoreWindowCallback();
-                handled = true;
+                return IntPtr.Zero;
             }
-            else if (mouseMsg == WM_RBUTTONUP)
+            if (mouseMsg == WM_RBUTTONUP)
             {
-                ShowTrayContextMenu();
-                handled = true;
+                _ownerWindow.DispatcherQueue.TryEnqueue(ShowTrayContextMenu);
+                return IntPtr.Zero;
             }
         }
 
-        return IntPtr.Zero;
+        return CallWindowProcW(_origWndProc, hWnd, msg, wParam, lParam);
     }
 
     private void ShowTrayContextMenu()
@@ -191,7 +210,7 @@ public sealed class ScreenCaptureManager : IDisposable
             AppendMenuW(hMenu, MF_STRING, 3, "Chụp toàn màn hình");
             AppendMenuW(hMenu, MF_STRING, 4, "Chụp hẹn giờ (3 giây)");
             AppendMenuW(hMenu, MF_SEPARATOR, 0, null);
-            AppendMenuW(hMenu, MF_STRING | (autoStart ? 0x0008u /* MF_CHECKED */ : 0u), 7, "Khởi động cùng Windows");
+            AppendMenuW(hMenu, MF_STRING | (autoStart ? 0x0008u : 0u), 7, "Khởi động cùng Windows");
             AppendMenuW(hMenu, MF_STRING, 5, "Mở Legion Control");
             AppendMenuW(hMenu, MF_STRING, 6, "Thoát hoàn toàn");
 
@@ -225,43 +244,39 @@ public sealed class ScreenCaptureManager : IDisposable
             return;
 
         _isCapturing = true;
-        bool wasVisible = _ownerWindow.IsVisible && _ownerWindow.WindowState != WindowState.Minimized;
+        bool wasVisible = _ownerWindow.AppWindow.IsVisible;
 
         try
         {
             if (mode == CaptureMode.Delayed3Seconds)
             {
                 if (hideOwnerWindow && wasVisible)
-                    _ownerWindow.Hide();
+                    _ownerWindow.AppWindow.Hide();
 
                 _notifyCallback("Chụp hẹn giờ", "Màn hình sẽ được chụp sau 3 giây...", false);
                 await Task.Delay(3000);
             }
             else if (hideOwnerWindow && wasVisible)
             {
-                _ownerWindow.Opacity = 0;
-                await Task.Delay(120);
+                _ownerWindow.AppWindow.Hide();
+                await Task.Delay(140);
             }
 
             if (mode == CaptureMode.FullScreen)
             {
-                var fullBmp = CaptureCurrentMonitorBitmap();
+                using var fullBmp = CaptureCurrentMonitorBitmap();
                 if (hideOwnerWindow && wasVisible)
-                {
-                    _ownerWindow.Opacity = 1;
-                    if (!_ownerWindow.IsVisible) _ownerWindow.Show();
-                }
+                    _ownerWindow.AppWindow.Show();
 
                 if (fullBmp is not null)
                 {
-                    Clipboard.SetImage(fullBmp);
+                    Win32ClipboardAndDialog.SetClipboardBitmap(fullBmp);
                     string savedPath = SaveToScreenshotsFolder(fullBmp);
                     _notifyCallback("Đã chụp toàn màn hình", $"Đã sao chép Clipboard & lưu tại Pictures\\Screenshots\\{Path.GetFileName(savedPath)}", false);
                 }
                 return;
             }
 
-            // Enumerate all visible desktop windows BEFORE showing our fullscreen overlay
             var windows = EnumerateVisibleWindows(_hwnd);
             var (screenBmp, virtBoundsPx) = CaptureVirtualScreenBitmap();
 
@@ -274,23 +289,20 @@ public sealed class ScreenCaptureManager : IDisposable
                 windows,
                 windowSnapOnly: mode == CaptureMode.WindowOnly);
 
-            bool? result = overlay.ShowDialog();
+            bool completed = await overlay.ShowAndWaitAsync();
 
             if (hideOwnerWindow && wasVisible)
-            {
-                _ownerWindow.Opacity = 1;
-                if (!_ownerWindow.IsVisible)
-                    _ownerWindow.Show();
-            }
+                _ownerWindow.AppWindow.Show();
 
-            if (result == true && !string.IsNullOrEmpty(overlay.CompletionMessage))
+            if (completed && !string.IsNullOrEmpty(overlay.CompletionMessage))
             {
                 _notifyCallback("Chụp màn hình", overlay.CompletionMessage, false);
             }
         }
         catch (Exception ex)
         {
-            _ownerWindow.Opacity = 1;
+            if (hideOwnerWindow && wasVisible)
+                _ownerWindow.AppWindow.Show();
             _notifyCallback("Lỗi chụp màn hình", ex.Message, true);
         }
         finally
@@ -299,24 +311,21 @@ public sealed class ScreenCaptureManager : IDisposable
         }
     }
 
-    private static string SaveToScreenshotsFolder(BitmapSource bitmap)
+    private static string SaveToScreenshotsFolder(Bitmap bitmap)
     {
         string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots");
         Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, $"LegionSnap_{DateTime.Now:yyyyMMdd_HHmmss}.png");
-        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
-        var enc = new PngBitmapEncoder();
-        enc.Frames.Add(BitmapFrame.Create(bitmap));
-        enc.Save(fs);
+        bitmap.Save(path, ImageFormat.Png);
         return path;
     }
 
-    public static (BitmapSource? Bitmap, Int32Rect VirtualBoundsPx) CaptureVirtualScreenBitmap()
+    public static (Bitmap? Bitmap, RectInt32 VirtualBoundsPx) CaptureVirtualScreenBitmap()
     {
-        int x = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
-        int y = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
-        int w = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
-        int h = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
+        int x = GetSystemMetrics(76);
+        int y = GetSystemMetrics(77);
+        int w = GetSystemMetrics(78);
+        int h = GetSystemMetrics(79);
         if (w <= 0 || h <= 0)
         {
             w = GetSystemMetrics(0);
@@ -324,13 +333,13 @@ public sealed class ScreenCaptureManager : IDisposable
         }
 
         var bmp = CaptureRegionGdi(x, y, w, h);
-        return (bmp, new Int32Rect(x, y, w, h));
+        return (bmp, new RectInt32(x, y, w, h));
     }
 
-    private static BitmapSource? CaptureCurrentMonitorBitmap()
+    private static Bitmap? CaptureCurrentMonitorBitmap()
     {
         GetCursorPos(out var pt);
-        IntPtr hMon = MonitorFromPoint(pt, 2 /* MONITOR_DEFAULTTONEAREST */);
+        IntPtr hMon = MonitorFromPoint(pt, 2);
         var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
         if (GetMonitorInfoW(hMon, ref mi))
         {
@@ -341,7 +350,7 @@ public sealed class ScreenCaptureManager : IDisposable
         return CaptureVirtualScreenBitmap().Bitmap;
     }
 
-    private static BitmapSource? CaptureRegionGdi(int x, int y, int width, int height)
+    private static Bitmap? CaptureRegionGdi(int x, int y, int width, int height)
     {
         IntPtr hdcScreen = GetDC(IntPtr.Zero);
         if (hdcScreen == IntPtr.Zero) return null;
@@ -350,7 +359,6 @@ public sealed class ScreenCaptureManager : IDisposable
         IntPtr hBitmap = CreateCompatibleBitmap(hdcScreen, width, height);
         IntPtr hOld = SelectObject(hdcMem, hBitmap);
 
-        // SRCCOPY (0x00CC0020) | CAPTUREBLT (0x40000000)
         BitBlt(hdcMem, 0, 0, width, height, hdcScreen, x, y, 0x40CC0020);
 
         SelectObject(hdcMem, hOld);
@@ -359,13 +367,7 @@ public sealed class ScreenCaptureManager : IDisposable
 
         try
         {
-            var src = Imaging.CreateBitmapSourceFromHBitmap(
-                hBitmap,
-                IntPtr.Zero,
-                Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
-            src.Freeze();
-            return src;
+            return Image.FromHbitmap(hBitmap);
         }
         finally
         {
@@ -381,10 +383,10 @@ public sealed class ScreenCaptureManager : IDisposable
             if (hWnd == ignoreHwnd || !IsWindowVisible(hWnd) || IsIconic(hWnd))
                 return true;
 
-            if (DwmGetWindowAttribute(hWnd, 14 /* DWMWA_CLOAKED */, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+            if (DwmGetWindowAttribute(hWnd, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
                 return true;
 
-            if (DwmGetWindowAttribute(hWnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out RECT rect, Marshal.SizeOf<RECT>()) != 0)
+            if (DwmGetWindowAttribute(hWnd, 9, out RECT rect, Marshal.SizeOf<RECT>()) != 0)
             {
                 if (!GetWindowRect(hWnd, out rect))
                     return true;
@@ -397,7 +399,7 @@ public sealed class ScreenCaptureManager : IDisposable
 
             var sb = new System.Text.StringBuilder(128);
             GetWindowTextW(hWnd, sb, sb.Capacity);
-            list.Add(new DetectedWindowRect(hWnd, new Int32Rect(rect.Left, rect.Top, w, h), sb.ToString()));
+            list.Add(new DetectedWindowRect(hWnd, new RectInt32(rect.Left, rect.Top, w, h), sb.ToString()));
             return true;
         }, IntPtr.Zero);
 
@@ -408,12 +410,16 @@ public sealed class ScreenCaptureManager : IDisposable
     {
         SetHotkeyEnabled(false);
         EnsureTrayIcon(false);
+        if (_origWndProc != IntPtr.Zero && _hwnd != IntPtr.Zero)
+        {
+            SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, _origWndProc);
+            _origWndProc = IntPtr.Zero;
+        }
         if (_hTrayIcon != IntPtr.Zero)
         {
             DestroyIcon(_hTrayIcon);
             _hTrayIcon = IntPtr.Zero;
         }
-        _hwndSource?.RemoveHook(WndProc);
     }
 
     #region Win32 Interop
@@ -425,6 +431,16 @@ public sealed class ScreenCaptureManager : IDisposable
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MINMAXINFO
+    {
+        public POINT ptReserved;
+        public POINT ptMaxSize;
+        public POINT ptMaxPosition;
+        public POINT ptMinTrackSize;
+        public POINT ptMaxTrackSize;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MONITORINFO
@@ -457,6 +473,15 @@ public sealed class ScreenCaptureManager : IDisposable
     }
 
     [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallWindowProcW(IntPtr lpPrevWndFunc, IntPtr hWnd, uint Msg, nuint wParam, nint lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -467,6 +492,9 @@ public sealed class ScreenCaptureManager : IDisposable
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr ExtractIconW(IntPtr hInst, string lpszExeFileName, uint nIconIndex);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadImageW(IntPtr hInst, string name, uint type, int cx, int cy, uint fuLoad);
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr hIcon);
