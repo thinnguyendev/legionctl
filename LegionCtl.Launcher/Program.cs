@@ -34,7 +34,7 @@ public static class Program
             "legionctl",
             "winui3-runtime");
 
-        string targetDir = Path.Combine(rootCache, $"v0.4.2-{hash}");
+        string targetDir = Path.Combine(rootCache, $"v0.4.3-{hash}");
         string readyFile = Path.Combine(targetDir, ".ready");
         string hostExe = Path.Combine(targetDir, "legionctl-winui.exe");
 

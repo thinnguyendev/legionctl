@@ -56,11 +56,23 @@ public sealed class SnipOverlayWindow : Window
         public double FontSizeDip { get; init; }
     }
 
+    private delegate IntPtr OverlayWndProcDelegate(IntPtr hWnd, uint msg, nuint wParam, nint lParam);
+    private delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
+
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, long dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallWindowProcW(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, nuint wParam, nint lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -69,13 +81,19 @@ public sealed class SnipOverlayWindow : Window
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     private static readonly IntPtr HwndTopMost = new(-1);
+    private const int GWLP_WNDPROC = -4;
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
+    private const uint WM_NCCALCSIZE = 0x0083;
+    private const uint WM_NCHITTEST = 0x0084;
     private const long WS_POPUP = 0x80000000L;
     private const long WS_VISIBLE = 0x10000000L;
     private const long WS_EX_TOPMOST = 0x00000008L;
     private const long WS_EX_TOOLWINDOW = 0x00000080L;
     private const uint SwpFrameChangedAndShow = 0x0020 | 0x0040;
+
+    private OverlayWndProcDelegate? _wndProcDelegate;
+    private IntPtr _origWndProc;
 
     private readonly TaskCompletionSource<bool> _tcs = new();
     private bool _completedOk;
@@ -173,14 +191,12 @@ public sealed class SnipOverlayWindow : Window
         Title = "Chụp màn hình — Legion Control";
         _hwnd = WindowNative.GetWindowHandle(this);
 
-        var presenter = OverlappedPresenter.Create();
-        presenter.SetBorderAndTitleBar(false, false);
-        presenter.IsAlwaysOnTop = true;
-        presenter.IsResizable = false;
-        presenter.IsMaximizable = false;
-        presenter.IsMinimizable = false;
-        AppWindow.SetPresenter(presenter);
+        // FullScreen presenter removes OverlappedPresenter's 8-12px corner/edge resize hit-test dead zones
+        AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
         AppWindow.IsShownInSwitchers = false;
+
+        _wndProcDelegate = OverlayWndProc;
+        _origWndProc = SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(_wndProcDelegate));
 
         _rootGrid = new Grid
         {
@@ -277,6 +293,7 @@ public sealed class SnipOverlayWindow : Window
 
         Content = _rootGrid;
 
+        _rootGrid.Loaded += (_, _) => EnforceEdgeToEdgeClientBounds();
         _rootGrid.SizeChanged += (_, _) => UpdateDimBands(_hasSelection ? _selectionDip : (_hoveredWindowDip ?? new Rect(0, 0, 0, 0)));
         _rootGrid.PointerPressed += OnOverlayPointerPressed;
         _rootGrid.PointerMoved += OnOverlayPointerMoved;
@@ -286,9 +303,25 @@ public sealed class SnipOverlayWindow : Window
 
         Closed += (_, _) =>
         {
+            if (_origWndProc != IntPtr.Zero && _hwnd != IntPtr.Zero)
+            {
+                SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, _origWndProc);
+                _origWndProc = IntPtr.Zero;
+            }
             _screenGdiBmp.Dispose();
             _tcs.TrySetResult(_completedOk);
         };
+    }
+
+    private IntPtr OverlayWndProc(IntPtr hWnd, uint msg, nuint wParam, nint lParam)
+    {
+        if (msg == WM_NCCALCSIZE)
+            return IntPtr.Zero; // 0px non-client frame on all 4 edges & corners
+
+        if (msg == WM_NCHITTEST)
+            return new IntPtr(1); // HTCLIENT everywhere, including (0,0) and all 4 corners
+
+        return CallWindowProcW(_origWndProc, hWnd, msg, wParam, lParam);
     }
 
     public Task<bool> ShowAndWaitAsync()
@@ -297,14 +330,31 @@ public sealed class SnipOverlayWindow : Window
         DwmSetWindowAttribute(_hwnd, 33, ref cornerNone, sizeof(int));
 
         Activate();
-
-        // Force pure borderless WS_POPUP so client area equals exact physical screen bounds 1:1
-        SetWindowLongPtrW(_hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
-        SetWindowPos(_hwnd, HwndTopMost, _virtBoundsPx.X, _virtBoundsPx.Y, _virtBoundsPx.Width, _virtBoundsPx.Height, SwpFrameChangedAndShow);
+        EnforceEdgeToEdgeClientBounds();
         SetForegroundWindow(_hwnd);
         _rootGrid.Focus(FocusState.Programmatic);
         return _tcs.Task;
+    }
+
+    private void EnforceEdgeToEdgeClientBounds()
+    {
+        SetWindowLongPtrW(_hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+        SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+        SetWindowPos(_hwnd, HwndTopMost, _virtBoundsPx.X, _virtBoundsPx.Y, _virtBoundsPx.Width, _virtBoundsPx.Height, SwpFrameChangedAndShow);
+
+        try
+        {
+            var nonClient = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+            nonClient.ClearAllRegionRects();
+            nonClient.SetRegionRects(NonClientRegionKind.Passthrough, [new RectInt32(0, 0, _virtBoundsPx.Width, _virtBoundsPx.Height)]);
+        }
+        catch { }
+
+        EnumChildWindows(_hwnd, (childHwnd, _) =>
+        {
+            SetWindowPos(childHwnd, IntPtr.Zero, 0, 0, _virtBoundsPx.Width, _virtBoundsPx.Height, 0x0014 /* SWP_NOZORDER | SWP_NOACTIVATE */);
+            return true;
+        }, IntPtr.Zero);
     }
 
     private double ScaleX => _rootGrid.ActualWidth > 1 ? _bmpWidth / _rootGrid.ActualWidth : 1.0;
@@ -695,6 +745,15 @@ public sealed class SnipOverlayWindow : Window
         return -1;
     }
 
+    private Point SnapToScreenEdge(Point rawPos)
+    {
+        double maxW = Math.Max(1, _rootGrid.ActualWidth);
+        double maxH = Math.Max(1, _rootGrid.ActualHeight);
+        double x = rawPos.X <= 3.0 ? 0.0 : (rawPos.X >= maxW - 3.0 ? maxW : rawPos.X);
+        double y = rawPos.Y <= 3.0 ? 0.0 : (rawPos.Y >= maxH - 3.0 ? maxH : rawPos.Y);
+        return new Point(x, y);
+    }
+
     private void OnOverlayPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var pt = e.GetCurrentPoint(_uiOverlayCanvas);
@@ -715,7 +774,7 @@ public sealed class SnipOverlayWindow : Window
 
         if (!_hasSelection)
         {
-            _pointerDownDip = pos;
+            _pointerDownDip = SnapToScreenEdge(pos);
             if (!_windowSnapOnly)
             {
                 _isDraggingNew = true;
@@ -771,12 +830,13 @@ public sealed class SnipOverlayWindow : Window
 
         if (_isDraggingNew)
         {
-            double dx = Math.Abs(pos.X - _pointerDownDip.X);
-            double dy = Math.Abs(pos.Y - _pointerDownDip.Y);
-            if (dx >= 4 || dy >= 4)
+            Point snappedPos = SnapToScreenEdge(pos);
+            double dx = Math.Abs(snappedPos.X - _pointerDownDip.X);
+            double dy = Math.Abs(snappedPos.Y - _pointerDownDip.Y);
+            if (dx >= 3 || dy >= 3)
             {
                 _hoveredWindowDip = null;
-                _selectionDip = MakeNormalizedRect(_pointerDownDip, pos);
+                _selectionDip = MakeNormalizedRect(_pointerDownDip, snappedPos);
                 UpdateSelectionVisuals(showHandlesAndToolbar: false);
             }
             UpdateLoupe(pos, _selectionDip.Width > 0 ? _selectionDip : (_hoveredWindowDip ?? default));
