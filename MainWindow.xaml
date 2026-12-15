@@ -580,7 +580,7 @@
                                 Tag="RegionAndWindow">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <FontIcon FontSize="13" Glyph="&#xF407;" />
-                                    <TextBlock x:Name="TxtCapRegion" FontWeight="SemiBold" Text="Vùng / Cửa sổ" />
+                                    <TextBlock x:Name="TxtCapRegion" FontWeight="SemiBold" Text="Chụp vùng chọn" />
                                 </StackPanel>
                             </Button>
 

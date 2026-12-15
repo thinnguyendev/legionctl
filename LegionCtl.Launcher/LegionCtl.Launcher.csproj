@@ -6,7 +6,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AssemblyName>legionctl-gui</AssemblyName>
     <RootNamespace>LegionCtl.Launcher</RootNamespace>
-    <Version>0.4.1</Version>
+    <Version>0.4.2</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>..\Assets\app.ico</ApplicationIcon>

@@ -801,8 +801,16 @@ public sealed class SnipOverlayWindow : Window
 
         if (!_hasSelection)
         {
-            UpdateHoveredWindow(pos);
-            UpdateLoupe(pos, _hoveredWindowDip ?? default);
+            if (_windowSnapOnly)
+            {
+                UpdateHoveredWindow(pos);
+                UpdateLoupe(pos, _hoveredWindowDip ?? default);
+            }
+            else
+            {
+                // Pure Region Snip mode (Ctrl+Shift+A): wait cleanly for the user to drag-select their area
+                UpdateLoupe(pos, default);
+            }
         }
     }
 
@@ -819,24 +827,18 @@ public sealed class SnipOverlayWindow : Window
             _isDraggingNew = false;
             _rootGrid.ReleasePointerCapture(e.Pointer);
 
-            Point pos = e.GetCurrentPoint(_uiOverlayCanvas).Position;
-            if (Math.Abs(pos.X - _pointerDownDip.X) < 4 && Math.Abs(pos.Y - _pointerDownDip.Y) < 4)
-            {
-                if (_hoveredWindowDip.HasValue && _hoveredWindowDip.Value.Width >= 10)
-                {
-                    _selectionDip = _hoveredWindowDip.Value;
-                    _hasSelection = true;
-                }
-            }
-            else if (_selectionDip.Width >= 6 && _selectionDip.Height >= 6)
+            if (_selectionDip.Width >= 6 && _selectionDip.Height >= 6)
             {
                 _hasSelection = true;
-            }
-
-            if (_hasSelection)
-            {
                 _loupeCard.Visibility = Visibility.Collapsed;
                 UpdateSelectionVisuals(showHandlesAndToolbar: true);
+            }
+            else
+            {
+                _selectionDip = default;
+                UpdateDimBands(default);
+                _selectionBorder.Visibility = Visibility.Collapsed;
+                _sizeBadge.Visibility = Visibility.Collapsed;
             }
             return;
         }

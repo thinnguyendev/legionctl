@@ -307,7 +307,7 @@ public sealed partial class MainWindow : Window
 
         SecCaptureHeader.Text = Loc.T("Chụp màn hình & Chú thích nhanh", "Screen Capture & Annotation");
         LblScreenshotTitle.Text = Loc.T("Chụp màn hình nhanh (Ctrl + Shift + A)", "Quick Screen Capture (Ctrl + Shift + A)");
-        TxtCapRegion.Text = Loc.T("Vùng / Cửa sổ", "Region / Window");
+        TxtCapRegion.Text = Loc.T("Chụp vùng chọn", "Region Snip");
         TxtCapWindow.Text = Loc.T("Chụp cửa sổ", "Window Snip");
         TxtCapFull.Text = Loc.T("Toàn màn hình", "Full Screen");
         TxtCapDelay.Text = Loc.T("Hẹn giờ 3 giây", "3s Delay");

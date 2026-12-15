@@ -411,12 +411,34 @@ public sealed class ScreenCaptureManager : IDisposable
         }
     }
 
+    private static readonly HashSet<string> ExcludedWindowClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "CEF-OSC-WIDGET",
+        "NVIDIA GeForce Overlay"
+    };
+
     private static List<DetectedWindowRect> EnumerateVisibleWindows(IntPtr ignoreHwnd)
     {
         var list = new List<DetectedWindowRect>();
         EnumWindows((hWnd, _) =>
         {
             if (hWnd == ignoreHwnd || !IsWindowVisible(hWnd) || IsIconic(hWnd))
+                return true;
+
+            // Skip click-through transparent overlays (e.g. NVIDIA GeForce Overlay, Discord/GameBar HUDs) and tool windows
+            long exStyle = GetWindowLongPtrW(hWnd, -20 /* GWL_EXSTYLE */).ToInt64();
+            if ((exStyle & 0x00000020L /* WS_EX_TRANSPARENT */) != 0 ||
+                (exStyle & 0x08000000L /* WS_EX_NOACTIVATE */) != 0)
+                return true;
+
+            var clsSb = new System.Text.StringBuilder(64);
+            GetClassNameW(hWnd, clsSb, clsSb.Capacity);
+            string clsName = clsSb.ToString();
+            if (ExcludedWindowClasses.Contains(clsName))
                 return true;
 
             if (DwmGetWindowAttribute(hWnd, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
@@ -430,12 +452,16 @@ public sealed class ScreenCaptureManager : IDisposable
 
             int w = rect.Right - rect.Left;
             int h = rect.Bottom - rect.Top;
-            if (w < 32 || h < 32)
+            if (w < 48 || h < 48)
                 return true;
 
             var sb = new System.Text.StringBuilder(128);
             GetWindowTextW(hWnd, sb, sb.Capacity);
-            list.Add(new DetectedWindowRect(hWnd, new RectInt32(rect.Left, rect.Top, w, h), sb.ToString()));
+            string title = sb.ToString();
+            if (ExcludedWindowClasses.Contains(title))
+                return true;
+
+            list.Add(new DetectedWindowRect(hWnd, new RectInt32(rect.Left, rect.Top, w, h), title));
             return true;
         }, IntPtr.Zero);
 
@@ -604,6 +630,12 @@ public sealed class ScreenCaptureManager : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);

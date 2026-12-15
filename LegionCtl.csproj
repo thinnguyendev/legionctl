@@ -8,7 +8,7 @@
     <Platforms>x64</Platforms>
     <AssemblyName>legionctl-winui</AssemblyName>
     <RootNamespace>LegionCtl</RootNamespace>
-    <Version>0.4.1</Version>
+    <Version>0.4.2</Version>
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
