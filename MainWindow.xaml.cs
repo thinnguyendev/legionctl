@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
@@ -25,6 +26,8 @@ public partial class MainWindow : FluentWindow
     private int _lastLiveCpuTemp = -1;
     private CancellationTokenSource? _toastCts;
     private ScreenCaptureManager? _captureManager;
+    private bool _coreAttached;
+    private bool _startupHardwareApplied;
     private bool _forceExit;
 
     private NumberBox[] _tempBoxes = [];
@@ -59,7 +62,7 @@ public partial class MainWindow : FluentWindow
 
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
     {
-        if (!_forceExit && _config.EnableScreenshotTool && _config.MinimizeToTray)
+        if (!_forceExit && (_config.MinimizeToTray && (_config.EnableScreenshotTool || StartupService.IsAutoStartEnabled())))
         {
             e.Cancel = true;
             _telemetryTimer.Stop();
@@ -68,29 +71,24 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    private void RestoreFromTray()
+    public void StartInBackgroundTray()
     {
-        if (!IsVisible)
-            Show();
-        if (WindowState == WindowState.Minimized)
-            WindowState = WindowState.Normal;
-        Activate();
-        Topmost = true;
-        Topmost = false;
-        Focus();
-        if (!_telemetryTimer.IsEnabled)
+        _ = new WindowInteropHelper(this).EnsureHandle();
+        EnsureCoreServicesAttached();
+        _captureManager?.EnsureTrayIcon(true);
+        if (_config.EnableScreenshotTool && _config.EnableScreenshotHotkey)
         {
-            _ = RefreshTelemetryAsync(fullSync: false);
-            _telemetryTimer.Start();
+            _captureManager?.SetHotkeyEnabled(true);
         }
+        _ = TryRestoreSavedHardwareOnStartupAsync();
     }
 
-    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    private void EnsureCoreServicesAttached()
     {
-        bool isAdmin = ElevationHelper.IsAdministrator();
-        AdminBadge.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
-        ElevateBtn.Visibility = isAdmin ? Visibility.Collapsed : Visibility.Visible;
+        if (_coreAttached)
+            return;
 
+        _coreAttached = true;
         _captureManager = new ScreenCaptureManager(
             this,
             (title, msg, isErr) => Dispatcher.Invoke(() =>
@@ -106,6 +104,65 @@ public partial class MainWindow : FluentWindow
                 Application.Current.Shutdown();
             }));
         _captureManager.AttachToWindow();
+    }
+
+    private async Task TryRestoreSavedHardwareOnStartupAsync()
+    {
+        if (_startupHardwareApplied)
+            return;
+
+        _startupHardwareApplied = true;
+        if (!_config.RestoreHardwareOnStartup || !ElevationHelper.IsAdministrator())
+            return;
+
+        await Task.Run(() =>
+        {
+            try
+            {
+                if (_config.SavedCoreOffsetMhz != 0 || _config.SavedMemoryOffsetMhz != 0)
+                {
+                    GpuService.ApplyOverclock(_config.SavedCoreOffsetMhz, _config.SavedMemoryOffsetMhz);
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (_config.SavedCustomFanEnabled)
+                {
+                    var mode = WmiService.GetPowerMode();
+                    FanControlService.ApplyCustomCurve(_config.GetProfileForMode(mode));
+                }
+            }
+            catch { }
+        });
+    }
+
+    private void RestoreFromTray()
+    {
+        if (!IsVisible)
+            Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+        RefreshAutoStartUiState();
+        if (!_telemetryTimer.IsEnabled)
+        {
+            _ = RefreshTelemetryAsync(fullSync: false);
+            _telemetryTimer.Start();
+        }
+    }
+
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        bool isAdmin = ElevationHelper.IsAdministrator();
+        AdminBadge.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
+        ElevateBtn.Visibility = isAdmin ? Visibility.Collapsed : Visibility.Visible;
+
+        EnsureCoreServicesAttached();
 
         _suppressUiEvents = true;
         ChkAutoApplyCurve.IsChecked = _config.AutoApplyFanCurveOnModeChange;
@@ -113,10 +170,14 @@ public partial class MainWindow : FluentWindow
         ChkEnableSnapHotkey.IsChecked = _config.EnableScreenshotHotkey;
         ChkHideBeforeSnap.IsChecked = _config.HideWindowBeforeCapture;
         ChkMinimizeToTray.IsChecked = _config.MinimizeToTray;
+        ChkStartMinimized.IsChecked = _config.StartMinimizedOnBoot;
+        ChkRestoreOnStartup.IsChecked = _config.RestoreHardwareOnStartup;
         _suppressUiEvents = false;
 
+        RefreshAutoStartUiState();
         ApplyScreenshotSettings(notifyConflict: false);
         LoadCurveIntoEditor(_editingCurveMode);
+        await TryRestoreSavedHardwareOnStartupAsync();
         await RefreshTelemetryAsync(fullSync: true);
         _telemetryTimer.Start();
 
@@ -661,10 +722,13 @@ public partial class MainWindow : FluentWindow
             {
                 case "BiosAuto":
                     await Task.Run(FanControlService.ResetToBiosDefault);
+                    _config.SavedCustomFanEnabled = false;
+                    _config.Save();
                     ShowToast("Quạt tự động BIOS", "Đã trả điều khiển quạt về mặc định firmware Lenovo.");
                     break;
                 case "CustomCurve":
                     SyncEditorToProfile();
+                    _config.SavedCustomFanEnabled = true;
                     _config.Save();
                     var prof = _config.GetProfileForMode(_editingCurveMode);
                     await Task.Run(() => FanControlService.ApplyCustomCurve(prof));
@@ -695,6 +759,7 @@ public partial class MainWindow : FluentWindow
         try
         {
             SyncEditorToProfile();
+            _config.SavedCustomFanEnabled = true;
             _config.Save();
             var prof = _config.GetProfileForMode(_editingCurveMode);
             await Task.Run(() => FanControlService.ApplyCustomCurve(prof));
@@ -712,6 +777,8 @@ public partial class MainWindow : FluentWindow
         try
         {
             await Task.Run(FanControlService.ResetToBiosDefault);
+            _config.SavedCustomFanEnabled = false;
+            _config.Save();
             ShowToast("Đã khôi phục mặc định", "Quạt đã trở về bảng điều khiển gốc của BIOS.");
             await RefreshTelemetryAsync(fullSync: false);
         }
@@ -1098,6 +1165,86 @@ public partial class MainWindow : FluentWindow
         };
 
         await _captureManager.StartCaptureAsync(mode, hideOwnerWindow: _config.HideWindowBeforeCapture);
+    }
+
+    #endregion
+
+    #region Auto Start & System Boot Controls
+
+    private void RefreshAutoStartUiState()
+    {
+        bool taskOn = StartupService.IsScheduledTaskInstalled();
+        bool regOn = StartupService.IsRegistryRunInstalled();
+        bool enabled = taskOn || regOn;
+
+        _suppressUiEvents = true;
+        ToggleAutoStart.IsChecked = enabled;
+        _suppressUiEvents = false;
+
+        if (taskOn)
+        {
+            string trayPart = _config.StartMinimizedOnBoot ? "khởi động ngầm dưới khay hệ thống" : "mở cửa sổ chính";
+            AutoStartSubText.Text = $"Đang bật (Task Scheduler quyền Administrator — không hỏi lại UAC, {trayPart})";
+        }
+        else if (regOn)
+        {
+            AutoStartSubText.Text = "Đang bật qua Registry User (hãy bật lại trong chế độ Admin để chạy ngầm không hỏi UAC)";
+        }
+        else
+        {
+            AutoStartSubText.Text = "Tự động chạy với quyền Administrator qua Task Scheduler mà không hỏi lại UAC khi đăng nhập";
+        }
+    }
+
+    private async void ToggleAutoStart_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        e.Handled = true;
+
+        bool target = ToggleAutoStart.IsChecked == true;
+        bool startMin = _config.StartMinimizedOnBoot;
+
+        try
+        {
+            await Task.Run(() => StartupService.SetAutoStart(target, startMin));
+            RefreshAutoStartUiState();
+
+            if (target && _config.MinimizeToTray)
+                _captureManager?.EnsureTrayIcon(true);
+
+            ShowToast(
+                target ? "Đã bật Khởi động cùng Windows" : "Đã tắt Khởi động cùng Windows",
+                target
+                    ? (ElevationHelper.IsAdministrator()
+                        ? "Đã đăng ký Task Scheduler quyền cao nhất (không hiện UAC khi mở máy)."
+                        : "Đã đăng ký khởi động trong Registry người dùng hiện tại.")
+                    : "Đã gỡ tác vụ tự khởi động khi đăng nhập Windows.");
+        }
+        catch (Exception ex)
+        {
+            RefreshAutoStartUiState();
+            ShowToast("Lỗi cấu hình Auto Start", ex.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private async void AutoStartSubOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _config.StartMinimizedOnBoot = ChkStartMinimized.IsChecked == true;
+        _config.RestoreHardwareOnStartup = ChkRestoreOnStartup.IsChecked == true;
+        _config.Save();
+
+        if (StartupService.IsAutoStartEnabled())
+        {
+            try
+            {
+                bool startMin = _config.StartMinimizedOnBoot;
+                await Task.Run(() => StartupService.SetAutoStart(true, startMin));
+            }
+            catch { }
+        }
+
+        RefreshAutoStartUiState();
     }
 
     #endregion

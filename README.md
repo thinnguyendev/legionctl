@@ -28,6 +28,7 @@ Phát hành làm **2 phiên bản độc lập**:
   3. **Chụp toàn màn hình** (tự chép Clipboard & lưu `Pictures\Screenshots`)
   4. **Chụp hẹn giờ 3 giây**
 - **Thanh công cụ chú thích trực tiếp**: Khung chữ nhật, Elip, Mũi tên, Bút vẽ, **Đánh số bước (`1, 2, 3...`)**, Chèn chữ, **Che mờ thông tin nhạy cảm (`Mosaic`)**, Hoàn tác (`Ctrl+Z`), **Ghim ảnh nổi trên màn hình (`Pin` / `Ctrl+P`)**, Lưu PNG (`Ctrl+S`) và Sao chép (`Enter` / Nhấp đúp).
+- **Khởi động cùng Windows (Auto Start)**: Đăng ký qua Windows Task Scheduler với quyền `HighestAvailable` (không hiện hộp thoại UAC khi mở máy, hoạt động cả khi dùng pin), hỗ trợ khởi động ngầm dưới System Tray (`--minimized`) và tùy chọn tự nạp lại cấu hình GPU OC & đường quạt EC khi đăng nhập.
 
 ## Sử dụng CLI (`legionctl.exe`)
 

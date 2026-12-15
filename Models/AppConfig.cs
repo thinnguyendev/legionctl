@@ -43,8 +43,13 @@ public sealed class FanProfileConfig
 public sealed class AppConfig
 {
     public bool AutoApplyFanCurveOnModeChange { get; set; } = false;
+    public bool SavedCustomFanEnabled { get; set; } = false;
     public int SavedCoreOffsetMhz { get; set; } = 0;
     public int SavedMemoryOffsetMhz { get; set; } = 0;
+
+    // Startup settings
+    public bool StartMinimizedOnBoot { get; set; } = true;
+    public bool RestoreHardwareOnStartup { get; set; } = false;
 
     // Screen Capture settings (GUI edition only)
     public bool EnableScreenshotTool { get; set; } = true;

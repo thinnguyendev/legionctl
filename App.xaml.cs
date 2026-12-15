@@ -16,5 +16,17 @@ public partial class App : Application
             : ApplicationTheme.Dark;
 
         ApplicationThemeManager.Apply(appTheme, WindowBackdropType.Mica, true);
+
+        var mainWin = new MainWindow();
+        MainWindow = mainWin;
+
+        if (Program.StartMinimized)
+        {
+            mainWin.StartInBackgroundTray();
+        }
+        else
+        {
+            mainWin.Show();
+        }
     }
 }

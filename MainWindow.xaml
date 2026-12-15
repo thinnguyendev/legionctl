@@ -1103,6 +1103,74 @@
                     </StackPanel>
                 </ui:CardExpander>
 
+                <!-- Section Header: Hệ thống & Khởi động -->
+                <TextBlock
+                    Margin="2,16,0,8"
+                    FontSize="14"
+                    FontWeight="SemiBold"
+                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                    Text="Hệ thống &amp; Khởi động" />
+
+                <!-- Auto Start Fluent 2 Card -->
+                <ui:Card Padding="18,14">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                Margin="2,0,14,0"
+                                VerticalAlignment="Center"
+                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                FontSize="20"
+                                Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                Text="&#xE7E8;" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock
+                                    FontSize="14"
+                                    FontWeight="Medium"
+                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                    Text="Khởi động cùng Windows (Auto Start)" />
+                                <TextBlock
+                                    x:Name="AutoStartSubText"
+                                    Margin="0,2,0,0"
+                                    FontSize="12"
+                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                    Text="Tự động chạy với quyền Administrator qua Task Scheduler mà không hỏi lại UAC khi đăng nhập"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ui:ToggleSwitch
+                                x:Name="ToggleAutoStart"
+                                Grid.Column="2"
+                                VerticalAlignment="Center"
+                                Click="ToggleAutoStart_Click" />
+                        </Grid>
+
+                        <Border
+                            Height="1"
+                            Margin="0,12,0,10"
+                            Background="{DynamicResource ControlStrokeColorDefaultBrush}"
+                            Opacity="0.5" />
+
+                        <WrapPanel Orientation="Horizontal">
+                            <CheckBox
+                                x:Name="ChkStartMinimized"
+                                Margin="0,0,24,4"
+                                Checked="AutoStartSubOption_Changed"
+                                Unchecked="AutoStartSubOption_Changed"
+                                Content="Khởi động thu gọn dưới khay hệ thống (System Tray)" />
+                            <CheckBox
+                                x:Name="ChkRestoreOnStartup"
+                                Margin="0,0,0,4"
+                                Checked="AutoStartSubOption_Changed"
+                                Unchecked="AutoStartSubOption_Changed"
+                                Content="Tự nạp lại GPU OC &amp; đường quạt EC đã lưu khi mở máy" />
+                        </WrapPanel>
+                    </StackPanel>
+                </ui:Card>
+
             </StackPanel>
         </ScrollViewer>
 

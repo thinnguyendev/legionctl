@@ -185,11 +185,13 @@ public sealed class ScreenCaptureManager : IDisposable
 
         try
         {
+            bool autoStart = LegionCtl.Hardware.StartupService.IsAutoStartEnabled();
             AppendMenuW(hMenu, MF_STRING, 1, "Chụp vùng / cửa sổ (Ctrl+Shift+A)");
             AppendMenuW(hMenu, MF_STRING, 2, "Chụp cửa sổ nhanh");
             AppendMenuW(hMenu, MF_STRING, 3, "Chụp toàn màn hình");
             AppendMenuW(hMenu, MF_STRING, 4, "Chụp hẹn giờ (3 giây)");
             AppendMenuW(hMenu, MF_SEPARATOR, 0, null);
+            AppendMenuW(hMenu, MF_STRING | (autoStart ? 0x0008u /* MF_CHECKED */ : 0u), 7, "Khởi động cùng Windows");
             AppendMenuW(hMenu, MF_STRING, 5, "Mở Legion Control");
             AppendMenuW(hMenu, MF_STRING, 6, "Thoát hoàn toàn");
 
@@ -205,6 +207,10 @@ public sealed class ScreenCaptureManager : IDisposable
                 case 4: _ = StartCaptureAsync(CaptureMode.Delayed3Seconds, false); break;
                 case 5: _restoreWindowCallback(); break;
                 case 6: _exitAppCallback(); break;
+                case 7:
+                    try { LegionCtl.Hardware.StartupService.SetAutoStart(!autoStart, true); }
+                    catch (Exception ex) { _notifyCallback("Auto Start", ex.Message, true); }
+                    break;
             }
         }
         finally

@@ -19,17 +19,23 @@ public static class Program
     private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
     public static readonly uint WmShowExistingInstance = RegisterWindowMessageW("LegionCtl_ShowExistingInstance_Msg");
+    public static bool StartMinimized { get; private set; }
+    public static bool IsBootLaunch { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
     {
+        StartMinimized = args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        IsBootLaunch = StartMinimized || args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
+
         bool skipElevate = args.Any(a =>
             a.Equals("--no-elevate", StringComparison.OrdinalIgnoreCase) ||
             a.Equals("--elevated", StringComparison.OrdinalIgnoreCase));
 
         if (!skipElevate && !ElevationHelper.IsAdministrator())
         {
-            if (ElevationHelper.TryRestartAsAdministrator("--elevated"))
+            string forwardArgs = "--elevated" + (StartMinimized ? " --minimized" : "");
+            if (ElevationHelper.TryRestartAsAdministrator(forwardArgs))
                 return 0;
         }
 
