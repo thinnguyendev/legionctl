@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using LegionCtl.Models;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
 
@@ -205,14 +206,14 @@ public sealed class ScreenCaptureManager : IDisposable
         try
         {
             bool autoStart = LegionCtl.Hardware.StartupService.IsAutoStartEnabled();
-            AppendMenuW(hMenu, MF_STRING, 1, "Chụp vùng / cửa sổ (Ctrl+Shift+A)");
-            AppendMenuW(hMenu, MF_STRING, 2, "Chụp cửa sổ nhanh");
-            AppendMenuW(hMenu, MF_STRING, 3, "Chụp toàn màn hình");
-            AppendMenuW(hMenu, MF_STRING, 4, "Chụp hẹn giờ (3 giây)");
+            AppendMenuW(hMenu, MF_STRING, 1, Loc.T("Chụp vùng / cửa sổ (Ctrl+Shift+A)", "Region / Window Snip (Ctrl+Shift+A)"));
+            AppendMenuW(hMenu, MF_STRING, 2, Loc.T("Chụp cửa sổ nhanh", "Capture Window"));
+            AppendMenuW(hMenu, MF_STRING, 3, Loc.T("Chụp toàn màn hình", "Capture Full Screen"));
+            AppendMenuW(hMenu, MF_STRING, 4, Loc.T("Chụp hẹn giờ (3 giây)", "Delayed Capture (3s)"));
             AppendMenuW(hMenu, MF_SEPARATOR, 0, null);
-            AppendMenuW(hMenu, MF_STRING | (autoStart ? 0x0008u : 0u), 7, "Khởi động cùng Windows");
-            AppendMenuW(hMenu, MF_STRING, 5, "Mở Legion Control");
-            AppendMenuW(hMenu, MF_STRING, 6, "Thoát hoàn toàn");
+            AppendMenuW(hMenu, MF_STRING | (autoStart ? 0x0008u : 0u), 7, Loc.T("Khởi động cùng Windows", "Start with Windows"));
+            AppendMenuW(hMenu, MF_STRING, 5, Loc.T("Mở Legion Control", "Open Legion Control"));
+            AppendMenuW(hMenu, MF_STRING, 6, Loc.T("Thoát hoàn toàn", "Quit"));
 
             GetCursorPos(out var pt);
             SetForegroundWindow(_hwnd);
@@ -253,7 +254,10 @@ public sealed class ScreenCaptureManager : IDisposable
                 if (hideOwnerWindow && wasVisible)
                     _ownerWindow.AppWindow.Hide();
 
-                _notifyCallback("Chụp hẹn giờ", "Màn hình sẽ được chụp sau 3 giây...", false);
+                _notifyCallback(
+                    Loc.T("Chụp hẹn giờ", "Delayed Capture"),
+                    Loc.T("Màn hình sẽ được chụp sau 3 giây...", "Capturing screen in 3 seconds..."),
+                    false);
                 await Task.Delay(3000);
             }
             else if (hideOwnerWindow && wasVisible)
@@ -272,7 +276,12 @@ public sealed class ScreenCaptureManager : IDisposable
                 {
                     Win32ClipboardAndDialog.SetClipboardBitmap(fullBmp);
                     string savedPath = SaveToScreenshotsFolder(fullBmp);
-                    _notifyCallback("Đã chụp toàn màn hình", $"Đã sao chép Clipboard & lưu tại Pictures\\Screenshots\\{Path.GetFileName(savedPath)}", false);
+                    _notifyCallback(
+                        Loc.T("Đã chụp toàn màn hình", "Full Screen Captured"),
+                        Loc.T(
+                            $"Đã sao chép Clipboard & lưu tại Pictures\\Screenshots\\{Path.GetFileName(savedPath)}",
+                            $"Copied to Clipboard & saved to Pictures\\Screenshots\\{Path.GetFileName(savedPath)}"),
+                        false);
                 }
                 return;
             }
@@ -296,14 +305,14 @@ public sealed class ScreenCaptureManager : IDisposable
 
             if (completed && !string.IsNullOrEmpty(overlay.CompletionMessage))
             {
-                _notifyCallback("Chụp màn hình", overlay.CompletionMessage, false);
+                _notifyCallback(Loc.T("Chụp màn hình", "Screen Capture"), overlay.CompletionMessage, false);
             }
         }
         catch (Exception ex)
         {
             if (hideOwnerWindow && wasVisible)
                 _ownerWindow.AppWindow.Show();
-            _notifyCallback("Lỗi chụp màn hình", ex.Message, true);
+            _notifyCallback(Loc.T("Lỗi chụp màn hình", "Capture Error"), ex.Message, true);
         }
         finally
         {
@@ -322,14 +331,41 @@ public sealed class ScreenCaptureManager : IDisposable
 
     public static (Bitmap? Bitmap, RectInt32 VirtualBoundsPx) CaptureVirtualScreenBitmap()
     {
-        int x = GetSystemMetrics(76);
-        int y = GetSystemMetrics(77);
-        int w = GetSystemMetrics(78);
-        int h = GetSystemMetrics(79);
-        if (w <= 0 || h <= 0)
+        int minX = int.MaxValue, minY = int.MaxValue;
+        int maxR = int.MinValue, maxB = int.MinValue;
+
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref RECT _, IntPtr _) =>
         {
-            w = GetSystemMetrics(0);
-            h = GetSystemMetrics(1);
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (GetMonitorInfoW(hMon, ref mi))
+            {
+                if (mi.rcMonitor.Left < minX) minX = mi.rcMonitor.Left;
+                if (mi.rcMonitor.Top < minY) minY = mi.rcMonitor.Top;
+                if (mi.rcMonitor.Right > maxR) maxR = mi.rcMonitor.Right;
+                if (mi.rcMonitor.Bottom > maxB) maxB = mi.rcMonitor.Bottom;
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        int x, y, w, h;
+        if (minX < maxR && minY < maxB)
+        {
+            x = minX;
+            y = minY;
+            w = maxR - minX;
+            h = maxB - minY;
+        }
+        else
+        {
+            x = GetSystemMetrics(76);
+            y = GetSystemMetrics(77);
+            w = GetSystemMetrics(78);
+            h = GetSystemMetrics(79);
+            if (w <= 0 || h <= 0)
+            {
+                w = GetSystemMetrics(0);
+                h = GetSystemMetrics(1);
+            }
         }
 
         var bmp = CaptureRegionGdi(x, y, w, h);
@@ -425,6 +461,7 @@ public sealed class ScreenCaptureManager : IDisposable
     #region Win32 Interop
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT { public int X, Y; }
@@ -522,6 +559,9 @@ public sealed class ScreenCaptureManager : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);

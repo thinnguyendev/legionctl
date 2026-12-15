@@ -21,12 +21,18 @@ public static class Program
     [DllImport("user32.dll")]
     private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
     public static readonly uint WmShowExistingInstance = RegisterWindowMessageW("LegionCtl_WinUI3_ShowInstance_Msg");
     public static bool StartMinimized { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
     {
+        // Ensure Per-Monitor V2 DPI awareness (-4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+
         StartMinimized = args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
 
         bool skipElevate = args.Any(a =>

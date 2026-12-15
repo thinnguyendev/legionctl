@@ -42,6 +42,7 @@ public sealed class FanProfileConfig
 
 public sealed class AppConfig
 {
+    public string Language { get; set; } = Loc.CurrentCode;
     public bool AutoApplyFanCurveOnModeChange { get; set; } = false;
     public bool SavedCustomFanEnabled { get; set; } = false;
     public int SavedCoreOffsetMhz { get; set; } = 0;
@@ -75,7 +76,10 @@ public sealed class AppConfig
                 var json = File.ReadAllText(ConfigPath);
                 var cfg = JsonSerializer.Deserialize<AppConfig>(json);
                 if (cfg is not null)
+                {
+                    Loc.SetLanguage(cfg.Language);
                     return cfg;
+                }
             }
         }
         catch
@@ -83,6 +87,7 @@ public sealed class AppConfig
         }
 
         var fresh = new AppConfig();
+        Loc.SetLanguage(fresh.Language);
         fresh.TryImportFromLegionFanControlIni();
         return fresh;
     }

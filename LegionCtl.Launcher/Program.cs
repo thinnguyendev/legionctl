@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
 
@@ -9,9 +10,14 @@ namespace LegionCtl.Launcher;
 
 public static class Program
 {
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
     [STAThread]
     public static int Main(string[] args)
     {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("winui3_payload.zip");
         if (stream is null)
             return 1;
@@ -28,7 +34,7 @@ public static class Program
             "legionctl",
             "winui3-runtime");
 
-        string targetDir = Path.Combine(rootCache, $"v0.4.0-{hash}");
+        string targetDir = Path.Combine(rootCache, $"v0.4.1-{hash}");
         string readyFile = Path.Combine(targetDir, ".ready");
         string hostExe = Path.Combine(targetDir, "legionctl-winui.exe");
 

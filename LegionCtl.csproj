@@ -8,7 +8,7 @@
     <Platforms>x64</Platforms>
     <AssemblyName>legionctl-winui</AssemblyName>
     <RootNamespace>LegionCtl</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
@@ -19,6 +19,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <NoWarn>$(NoWarn);WMC1506;CS8618;CA1416</NoWarn>

@@ -4,6 +4,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using LegionCtl.Models;
 using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -59,10 +60,22 @@ public sealed class SnipOverlayWindow : Window
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, long dwNewLong);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     private static readonly IntPtr HwndTopMost = new(-1);
-    private const uint SwpShowWindow = 0x0040;
+    private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_POPUP = 0x80000000L;
+    private const long WS_VISIBLE = 0x10000000L;
+    private const long WS_EX_TOPMOST = 0x00000008L;
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const uint SwpFrameChangedAndShow = 0x0020 | 0x0040;
 
     private readonly TaskCompletionSource<bool> _tcs = new();
     private bool _completedOk;
@@ -280,8 +293,15 @@ public sealed class SnipOverlayWindow : Window
 
     public Task<bool> ShowAndWaitAsync()
     {
+        int cornerNone = 1; // DWMWCP_DONOTROUND — true edge-to-edge fullscreen with 0px border inset
+        DwmSetWindowAttribute(_hwnd, 33, ref cornerNone, sizeof(int));
+
         Activate();
-        SetWindowPos(_hwnd, HwndTopMost, _virtBoundsPx.X, _virtBoundsPx.Y, _virtBoundsPx.Width, _virtBoundsPx.Height, SwpShowWindow);
+
+        // Force pure borderless WS_POPUP so client area equals exact physical screen bounds 1:1
+        SetWindowLongPtrW(_hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+        SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+        SetWindowPos(_hwnd, HwndTopMost, _virtBoundsPx.X, _virtBoundsPx.Y, _virtBoundsPx.Width, _virtBoundsPx.Height, SwpFrameChangedAndShow);
         SetForegroundWindow(_hwnd);
         _rootGrid.Focus(FocusState.Programmatic);
         return _tcs.Task;
@@ -393,7 +413,7 @@ public sealed class SnipOverlayWindow : Window
 
         var hintTxt = new TextBlock
         {
-            Text = "Nhấn C chép màu · Esc hủy",
+            Text = Loc.T("Nhấn C chép màu · Esc hủy", "Press C to copy HEX · Esc to cancel"),
             Foreground = new SolidColorBrush(Color.FromArgb(255, 145, 152, 162)),
             FontSize = 10
         };
@@ -425,20 +445,20 @@ public sealed class SnipOverlayWindow : Window
     {
         var mainBar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
 
-        AddToolBtn(mainBar, AnnotationTool.Rectangle, "\uE739", "Khung chữ nhật");
-        AddToolBtn(mainBar, AnnotationTool.Ellipse, "\uEA3A", "Khoanh tròn / Elip");
-        AddToolBtn(mainBar, AnnotationTool.Arrow, "\uE72A", "Mũi tên chỉ dẫn");
-        AddToolBtn(mainBar, AnnotationTool.Pen, "\uEE56", "Bút vẽ tự do");
-        AddToolBtn(mainBar, AnnotationTool.StepBadge, "①", "Đánh số thứ tự (1, 2, 3...)", isTextLabel: true);
-        AddToolBtn(mainBar, AnnotationTool.Text, "T", "Chèn văn bản", isTextLabel: true);
-        AddToolBtn(mainBar, AnnotationTool.Mosaic, "\uE80A", "Làm mờ thông tin nhạy cảm (Mosaic)");
+        AddToolBtn(mainBar, AnnotationTool.Rectangle, "\uE739", Loc.T("Khung chữ nhật", "Rectangle"));
+        AddToolBtn(mainBar, AnnotationTool.Ellipse, "\uEA3A", Loc.T("Khoanh tròn / Elip", "Ellipse"));
+        AddToolBtn(mainBar, AnnotationTool.Arrow, "\uE72A", Loc.T("Mũi tên chỉ dẫn", "Arrow"));
+        AddToolBtn(mainBar, AnnotationTool.Pen, "\uEE56", Loc.T("Bút vẽ tự do", "Freehand Pen"));
+        AddToolBtn(mainBar, AnnotationTool.StepBadge, "①", Loc.T("Đánh số thứ tự (1, 2, 3...)", "Step Counter (1, 2, 3...)"), isTextLabel: true);
+        AddToolBtn(mainBar, AnnotationTool.Text, "T", Loc.T("Chèn văn bản", "Text"), isTextLabel: true);
+        AddToolBtn(mainBar, AnnotationTool.Mosaic, "\uE80A", Loc.T("Làm mờ thông tin nhạy cảm (Mosaic)", "Mosaic Pixelate Blur"));
 
         mainBar.Children.Add(MakeToolbarDivider());
 
-        AddActionBtn(mainBar, "\uE7A7", "Hoàn tác (Ctrl+Z)", null, UndoLastAnnotation);
-        AddActionBtn(mainBar, "\uE718", "Ghim ảnh nổi trên màn hình (Ctrl+P)", null, FinishWithPin);
-        AddActionBtn(mainBar, "\uE74E", "Lưu thành file PNG (Ctrl+S)", null, FinishWithSave);
-        AddActionBtn(mainBar, "\uE711", "Hủy chụp (Esc)", Color.FromArgb(255, 255, 115, 115), CancelSnip);
+        AddActionBtn(mainBar, "\uE7A7", Loc.T("Hoàn tác (Ctrl+Z)", "Undo (Ctrl+Z)"), null, UndoLastAnnotation);
+        AddActionBtn(mainBar, "\uE718", Loc.T("Ghim ảnh nổi trên màn hình (Ctrl+P)", "Pin to Screen (Ctrl+P)"), null, FinishWithPin);
+        AddActionBtn(mainBar, "\uE74E", Loc.T("Lưu thành file PNG (Ctrl+S)", "Save as PNG (Ctrl+S)"), null, FinishWithSave);
+        AddActionBtn(mainBar, "\uE711", Loc.T("Hủy chụp (Esc)", "Cancel (Esc)"), Color.FromArgb(255, 255, 115, 115), CancelSnip);
 
         // Primary Copy/Done button
         var doneStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
@@ -460,7 +480,7 @@ public sealed class SnipOverlayWindow : Window
             Margin = new Thickness(4, 0, 0, 0),
             Child = doneStack
         };
-        ToolTipService.SetToolTip(doneBtn, "Sao chép vào Clipboard (Enter / Nhấp đúp)");
+        ToolTipService.SetToolTip(doneBtn, Loc.T("Sao chép vào Clipboard (Enter / Nhấp đúp)", "Copy to Clipboard (Enter / Double-click)"));
         doneBtn.PointerPressed += (_, e) => { e.Handled = true; FinishWithCopy(); };
         mainBar.Children.Add(doneBtn);
 
@@ -1564,7 +1584,9 @@ public sealed class SnipOverlayWindow : Window
         if (!_hasSelection) return;
         using var finalBmp = RenderFinalCroppedBitmap();
         Win32ClipboardAndDialog.SetClipboardBitmap(finalBmp);
-        CompletionMessage = $"Đã sao chép ảnh ({finalBmp.Width}×{finalBmp.Height} px) vào Clipboard.";
+        CompletionMessage = Loc.T(
+            $"Đã sao chép ảnh ({finalBmp.Width}×{finalBmp.Height} px) vào Clipboard.",
+            $"Copied image ({finalBmp.Width}×{finalBmp.Height} px) to Clipboard.");
         _completedOk = true;
         Close();
     }
@@ -1578,7 +1600,9 @@ public sealed class SnipOverlayWindow : Window
         {
             finalBmp.Save(path, ImageFormat.Png);
             Win32ClipboardAndDialog.SetClipboardBitmap(finalBmp);
-            CompletionMessage = $"Đã lưu {System.IO.Path.GetFileName(path)} & chép vào Clipboard.";
+            CompletionMessage = Loc.T(
+                $"Đã lưu {System.IO.Path.GetFileName(path)} & chép vào Clipboard.",
+                $"Saved {System.IO.Path.GetFileName(path)} & copied to Clipboard.");
             _completedOk = true;
             Close();
         }
@@ -1595,7 +1619,9 @@ public sealed class SnipOverlayWindow : Window
         var pinWin = new PinnedImageWindow(finalBmp, screenLeftPx, screenTopPx);
         pinWin.Activate();
 
-        CompletionMessage = "Đã ghim ảnh nổi lên màn hình (lăn chuột thu phóng, chuột phải để lưu/đóng).";
+        CompletionMessage = Loc.T(
+            "Đã ghim ảnh nổi lên màn hình (lăn chuột thu phóng, chuột phải để lưu/đóng).",
+            "Pinned to screen (scroll wheel to zoom, right-click to save/close).");
         _completedOk = true;
         Close();
     }
@@ -1627,7 +1653,9 @@ public sealed class SnipOverlayWindow : Window
         {
             e.Handled = true;
             Win32ClipboardAndDialog.SetClipboardText(_currentHexColor);
-            CompletionMessage = $"Đã sao chép mã màu {_currentHexColor} vào Clipboard.";
+            CompletionMessage = Loc.T(
+                $"Đã sao chép mã màu {_currentHexColor} vào Clipboard.",
+                $"Copied color {_currentHexColor} to Clipboard.");
             _completedOk = true;
             Close();
         }

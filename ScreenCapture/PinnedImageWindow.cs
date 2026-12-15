@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using LegionCtl.Models;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -121,19 +122,19 @@ public sealed class PinnedImageWindow : Window
 
         // Native WinUI 3 MenuFlyout
         var flyout = new MenuFlyout();
-        var miCopy = new MenuFlyoutItem { Text = "Sao chép ảnh", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        var miCopy = new MenuFlyoutItem { Text = Loc.T("Sao chép ảnh", "Copy Image"), Icon = new FontIcon { Glyph = "\uE8C8" } };
         miCopy.Click += (_, _) => Win32ClipboardAndDialog.SetClipboardBitmap(_bitmap);
 
-        var miSave = new MenuFlyoutItem { Text = "Lưu thành file PNG...", Icon = new FontIcon { Glyph = "\uE74E" } };
+        var miSave = new MenuFlyoutItem { Text = Loc.T("Lưu thành file PNG...", "Save as PNG..."), Icon = new FontIcon { Glyph = "\uE74E" } };
         miSave.Click += (_, _) => SaveToFile();
 
-        var miReset = new MenuFlyoutItem { Text = "Kích thước gốc (100%)", Icon = new FontIcon { Glyph = "\uE740" } };
+        var miReset = new MenuFlyoutItem { Text = Loc.T("Kích thước gốc (100%)", "Actual Size (100%)"), Icon = new FontIcon { Glyph = "\uE740" } };
         miReset.Click += (_, _) => ApplyZoom(1.0);
 
-        var miTopmost = new ToggleMenuFlyoutItem { Text = "Luôn nổi trên cùng", IsChecked = true };
+        var miTopmost = new ToggleMenuFlyoutItem { Text = Loc.T("Luôn nổi trên cùng", "Always on Top"), IsChecked = true };
         miTopmost.Click += (_, _) => _presenter.IsAlwaysOnTop = miTopmost.IsChecked;
 
-        var miClose = new MenuFlyoutItem { Text = "Đóng ghim", Icon = new FontIcon { Glyph = "\uE711" } };
+        var miClose = new MenuFlyoutItem { Text = Loc.T("Đóng ghim", "Close Pin"), Icon = new FontIcon { Glyph = "\uE711" } };
         miClose.Click += (_, _) => Close();
 
         flyout.Items.Add(miCopy);
